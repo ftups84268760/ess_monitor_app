@@ -194,6 +194,9 @@ class _SettingsSubMenuScreenState extends State<SettingsSubMenuScreen> {
 // ==========================================
 // 2. 系統推播通知設定
 // ==========================================
+// ==========================================
+// 2. 系統推播通知設定
+// ==========================================
 class PushNotificationSettingsScreen extends StatefulWidget {
   final String deviceDbId;
   const PushNotificationSettingsScreen({super.key, required this.deviceDbId});
@@ -209,7 +212,6 @@ class _PushNotificationSettingsScreenState extends State<PushNotificationSetting
   bool gridOff = true;
   bool batteryFull = true;
   bool batteryLow = true;
-  bool noPv = false;
   bool loadFull = true;
   bool loadOverload = true;
 
@@ -256,7 +258,6 @@ class _PushNotificationSettingsScreenState extends State<PushNotificationSetting
           gridOff = settings['grid_off'] ?? true;
           batteryFull = settings['battery_full'] ?? true;
           batteryLow = settings['battery_low'] ?? true;
-          noPv = settings['no_pv'] ?? false;
           loadFull = settings['load_full'] ?? true;
           loadOverload = settings['load_overload'] ?? true;
         });
@@ -276,7 +277,6 @@ class _PushNotificationSettingsScreenState extends State<PushNotificationSetting
       'grid_off': gridOff,
       'battery_full': batteryFull,
       'battery_low': batteryLow,
-      'no_pv': noPv,
       'load_full': loadFull,
       'load_overload': loadOverload,
     };
@@ -369,8 +369,6 @@ class _PushNotificationSettingsScreenState extends State<PushNotificationSetting
                           _buildSwitchTile('🔋 電池容量已滿 (100%)', '當儲能電池充飽電達 100% 時', batteryFull, (v) => setState(() => batteryFull = v)),
                           const Divider(height: 1, color: Color(0xFFF1F5F9)),
                           _buildSwitchTile('🪫 電池容量低電位 (>20%)', '當電池剩餘電量低於 20% 安全儲備時', batteryLow, (v) => setState(() => batteryLow = v)),
-                          const Divider(height: 1, color: Color(0xFFF1F5F9)),
-                          _buildSwitchTile('☀️ 無太陽能發電', '當太陽能發電功率降至 0 W 時', noPv, (v) => setState(() => noPv = v)),
                           const Divider(height: 1, color: Color(0xFFF1F5F9)),
                           _buildSwitchTile('🏠 負載滿載', '當負載接近逆變器額定功率時', loadFull, (v) => setState(() => loadFull = v)),
                           const Divider(height: 1, color: Color(0xFFF1F5F9)),
@@ -637,14 +635,15 @@ class _ElectricityTariffScreenState extends State<ElectricityTariffScreen> {
                     ),
                   ),
 
-                  const SizedBox(height: 20),
+                  const SizedBox(height: 16), // 上方選單卡片與電價說明框的間距也微幅收緊 (原為 20)
                   _buildTariffDetailNotice(_selectedTariff),
-                  const SizedBox(height: 32),
+                  const SizedBox(height: 8),  // 🎯 關鍵修改：將原本的 height: 32 縮減為 8 (若想完全零距離可改為 0 或 4)
 
                   ElevatedButton(
                     style: ElevatedButton.styleFrom(
                       backgroundColor: Colors.teal,
                       padding: const EdgeInsets.symmetric(vertical: 14),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap, // 🎯 移除系統按鈕預設的上下隱形外距
                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                     ),
                     onPressed: _isSaving 

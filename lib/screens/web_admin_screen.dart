@@ -14,6 +14,8 @@ import 'dashboard/inner_dashboard.dart';
 import '../main.dart'; 
 import '../utils/audit_logger.dart';
 import 'profile_screen.dart'; 
+import '../widgets/web_session_timeout_listener.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 class WebAdminScreen extends StatefulWidget {
   const WebAdminScreen({super.key});
@@ -264,7 +266,7 @@ class _WebAdminScreenState extends State<WebAdminScreen> {
                   Material(
                     color: _selectedIndex == 3 ? Colors.white.withValues(alpha: 0.15) : Colors.transparent,
                     child: PopupMenuButton<String>(
-                      offset: const Offset(0, -115),
+                      offset: const Offset(0, -160),
                       position: PopupMenuPosition.over,
                       color: Colors.white,
                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
@@ -275,6 +277,8 @@ class _WebAdminScreenState extends State<WebAdminScreen> {
                             _selectedDeviceDbId = null;
                             GlobalDeviceState.clear();
                           });
+                        } else if (value == 'idle_timeout') {
+                          _showIdleTimeoutSettingsDialog();
                         } else if (value == 'logout') {
                           await _handleLogout();
                         }
@@ -287,6 +291,16 @@ class _WebAdminScreenState extends State<WebAdminScreen> {
                               Icon(Icons.person_rounded, color: Colors.teal, size: 20),
                               SizedBox(width: 8),
                               Text('關於我', style: TextStyle(fontWeight: FontWeight.bold)),
+                            ],
+                          ),
+                        ),
+                        const PopupMenuItem(
+                          value: 'idle_timeout',
+                          child: Row(
+                            children: [
+                              Icon(Icons.timer_outlined, color: Colors.amber, size: 20),
+                              SizedBox(width: 8),
+                              Text('閒置逾時設定', style: TextStyle(fontWeight: FontWeight.bold)),
                             ],
                           ),
                         ),
@@ -429,6 +443,25 @@ class _WebAdminScreenState extends State<WebAdminScreen> {
                 color: Colors.purple,
                 onTap: () => _showExportLogsDialog(),
               ),
+              ValueListenableBuilder<int>(
+                valueListenable: WebSessionTimeoutListener.timeoutMinutesNotifier,
+                builder: (context, currentMinutes, _) {
+                  final bool isPresentationMode = currentMinutes <= 0;
+                  // 🎯 靜態展示模式顯示綠色 (Colors.teal)，一般計時模式顯示橘色 (Colors.orange.shade800)
+                  // 💡 若想固定單一顏色，直接將下方 accentColor 改為 Colors.teal 或 Colors.orange.shade800 即可
+                  final Color accentColor = isPresentationMode ? Colors.teal : Colors.orange.shade800;
+
+                  return _buildSettingCard(
+                    title: '閒置逾時設定',
+                    subtitle: '自訂未操作自動登出時間',
+                    statusText: '目前：${WebSessionTimeoutListener.formatTimeoutLabel(currentMinutes)}',
+                    statusColor: accentColor,
+                    icon: isPresentationMode ? Icons.tv_rounded : Icons.timer_outlined,
+                    color: accentColor,
+                    onTap: () => _showIdleTimeoutSettingsDialog(),
+                  );
+                },
+              ),
             ],
           ),
         ],
@@ -493,9 +526,18 @@ class _WebAdminScreenState extends State<WebAdminScreen> {
     );
   }
 
-  Widget _buildSettingCard({required String title, required String subtitle, required IconData icon, required Color color, required VoidCallback onTap}) {
+  Widget _buildSettingCard({
+    required String title,
+    required String subtitle,
+    required IconData icon,
+    required Color color,
+    required VoidCallback onTap,
+    String? statusText,
+    Color? statusColor,
+  }) {
     return Container(
       width: 300,
+      constraints: const BoxConstraints(minHeight: 212), // 🎯 統一卡片高度，確保單行與雙行說明卡片大小完全一致
       decoration: BoxDecoration(
         color: Colors.white,
         borderRadius: BorderRadius.circular(16),
@@ -529,6 +571,18 @@ class _WebAdminScreenState extends State<WebAdminScreen> {
                 Text(title, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Colors.black87)),
                 const SizedBox(height: 8),
                 Text(subtitle, style: const TextStyle(fontSize: 13, color: Colors.black54, height: 1.5)),
+                if (statusText != null) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    statusText,
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.bold,
+                      color: statusColor ?? Colors.teal,
+                      height: 1.4,
+                    ),
+                  ),
+                ],
               ],
             ),
           ),
@@ -1409,6 +1463,182 @@ class _WebAdminScreenState extends State<WebAdminScreen> {
     );
   }
 
+// 🎯 自訂網頁版「逾時未操作時間 / 靜態展示模式」設定視窗
+  void _showIdleTimeoutSettingsDialog() {
+    const List<int> presetMinutes = [5, 15, 30, 60, 240, 0]; // 0 代表永不逾時(展示模式)
+    final int initialVal = WebSessionTimeoutListener.timeoutMinutesNotifier.value;
+    final bool isInitialCustom = !presetMinutes.contains(initialVal);
+
+    int selectedOption = isInitialCustom ? -1 : initialVal; // -1 代表自訂分鐘數
+    final TextEditingController customMinutesController = TextEditingController(
+      text: isInitialCustom ? initialVal.toString() : '120',
+    );
+
+    showDialog(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, setDialogState) {
+          Widget buildOptionChip(int value, String label, {IconData? icon}) {
+            final bool isSelected = selectedOption == value;
+            return ChoiceChip(
+              avatar: icon != null
+                  ? Icon(icon, size: 16, color: isSelected ? Colors.white : Colors.teal)
+                  : null,
+              label: Text(
+                label,
+                style: TextStyle(
+                  color: isSelected ? Colors.white : Colors.black87,
+                  fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
+                  fontSize: 13,
+                ),
+              ),
+              selected: isSelected,
+              selectedColor: Colors.teal,
+              backgroundColor: Colors.grey.shade100,
+              showCheckmark: false,
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(10),
+                side: BorderSide(color: isSelected ? Colors.teal : Colors.grey.shade300),
+              ),
+              onSelected: (_) {
+                setDialogState(() {
+                  selectedOption = value;
+                });
+              },
+            );
+          }
+
+          return AlertDialog(
+            backgroundColor: Colors.white,
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+            title: const Row(
+              children: [
+                Icon(Icons.timer_outlined, color: Colors.teal, size: 26),
+                SizedBox(width: 8),
+                Text('閒置逾時未操作設定', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
+              ],
+            ),
+            content: SizedBox(
+              width: 460,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    '請選擇無操作時的等待時間（長時間靜態展示時，建議選用「永不逾時」）：',
+                    style: TextStyle(fontSize: 13, color: Colors.black54, height: 1.5),
+                  ),
+                  const SizedBox(height: 20),
+                  Wrap(
+                    spacing: 10,
+                    runSpacing: 10,
+                    children: [
+                      buildOptionChip(5, '5 分鐘 (預設)'),
+                      buildOptionChip(15, '15 分鐘'),
+                      buildOptionChip(30, '30 分鐘'),
+                      buildOptionChip(60, '1 小時'),
+                      buildOptionChip(240, '4 小時'),
+                      buildOptionChip(0, '永不逾時 (靜態展示模式)', icon: Icons.tv_rounded),
+                      buildOptionChip(-1, '自訂時間', icon: Icons.edit_outlined),
+                    ],
+                  ),
+                  if (selectedOption == -1) ...[
+                    const SizedBox(height: 18),
+                    TextField(
+                      controller: customMinutesController,
+                      keyboardType: TextInputType.number,
+                      decoration: InputDecoration(
+                        labelText: '自訂閒置分鐘 (1 ~ 1440 分鐘)',
+                        hintText: '例：120 代表 2 小時',
+                        suffixText: '分鐘',
+                        isDense: true,
+                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                        focusedBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(12),
+                          borderSide: const BorderSide(color: Colors.teal, width: 2),
+                        ),
+                      ),
+                    ),
+                  ],
+                  if (selectedOption == 0) ...[
+                    const SizedBox(height: 16),
+                    Container(
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: Colors.teal.withValues(alpha: 0.08),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: Colors.teal.withValues(alpha: 0.3)),
+                      ),
+                      child: const Row(
+                        children: [
+                          Icon(Icons.info_outline_rounded, color: Colors.teal, size: 18),
+                          SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              '提醒您：開啟靜態展示模式後，系統將保持常駐登入，展示結束後請記得手動登出或調回預設時間。',
+                              style: TextStyle(fontSize: 12, color: Colors.teal, height: 1.4),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext),
+                child: const Text('取消', style: TextStyle(color: Colors.grey)),
+              ),
+              ElevatedButton(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: Colors.teal,
+                  padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                  elevation: 0,
+                ),
+                onPressed: () async {
+                  int targetMinutes = selectedOption;
+                  if (selectedOption == -1) {
+                    final int? parsed = int.tryParse(customMinutesController.text.trim());
+                    if (parsed == null || parsed < 1 || parsed > 1440) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text('請輸入 1 至 1440 之間的有效分鐘數'),
+                          backgroundColor: Colors.orange,
+                        ),
+                      );
+                      return;
+                    }
+                    targetMinutes = parsed;
+                  }
+
+                  await WebSessionTimeoutListener.setTimeoutMinutes(targetMinutes);
+                  final String label = WebSessionTimeoutListener.formatTimeoutLabel(targetMinutes);
+                  await logUserAction('變更閒置逾時設定', details: '設定網頁閒置時間為：$label');
+
+                  if (!dialogContext.mounted || !mounted) return;
+                  Navigator.pop(dialogContext);
+                  ScaffoldMessenger.of(context).clearSnackBars();
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text('✅ 已將閒置逾時時間設定為：$label'),
+                      backgroundColor: Colors.teal,
+                    ),
+                  );
+                },
+                child: const Text('儲存設定', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+
   void _showExportLogsDialog() {
     DateTime startDate = DateTime.now().subtract(const Duration(days: 7));
     DateTime endDate = DateTime.now();
@@ -1814,7 +2044,7 @@ class _WebAdminScreenState extends State<WebAdminScreen> {
 }
 
 class RemoteDiagnosticsDialog extends StatefulWidget {
-  final bool isAdmin; 
+  final bool isAdmin;
   const RemoteDiagnosticsDialog({super.key, required this.isAdmin});
 
   @override
@@ -1825,26 +2055,41 @@ class _RemoteDiagnosticsDialogState extends State<RemoteDiagnosticsDialog> {
   TextEditingController? _snController;
   final TextEditingController _commandController = TextEditingController();
   final ScrollController _scrollController = ScrollController();
-  
+
   String _selectedFormat = 'Plaintext';
   String? _connectedSn;
   bool _isConnecting = false;
   bool _isConnected = false;
   bool _isSending = false;
-  
-  bool _filterRoutine = true; 
+
+  bool _filterRoutine = true;
   DateTime? _lastManualSendTime;
-  
+
   final List<String> _terminalLines = [];
   MqttClient? _mqttClient;
-  
+
   StreamSubscription<AuthState>? _authStateSubscription;
+
+  static const String _lastCmdPrefsKey = 'remote_diag_last_command';
+  static const String _lastFmtPrefsKey = 'remote_diag_last_format';
+
+  // 🎯 常用偵錯指令清單 (自動推斷型別，避免角括號在複製時遺失)
+  static const _quickCommands = [
+    {'label': '韌體版本 (VFWT)', 'cmd': '^P005VFWT', 'sendImmediately': true},
+    {'label': '一般數據 (GS)', 'cmd': '^P003GS', 'sendImmediately': true},
+    {'label': '功率狀態 (PS)', 'cmd': '^P003PS', 'sendImmediately': true},
+    {'label': '電池設定 (BATS)', 'cmd': '^P005BATS', 'sendImmediately': true},
+    {'label': '警告狀態 (WS)', 'cmd': '^P003WS', 'sendImmediately': true},
+    {'label': '故障告警 (CFS)', 'cmd': '^P004CFS', 'sendImmediately': true},
+    {'label': '查詢內部狀態 (INGS)', 'cmd': '^P005INGS', 'sendImmediately': true},
+  ];
 
   @override
   void initState() {
     super.initState();
     _appendToTerminal('[系統] 等待輸入逆變器序號並建立連線...');
-    
+    _loadLastCommand();
+
     _authStateSubscription = Supabase.instance.client.auth.onAuthStateChange.listen((data) {
       if (data.event == AuthChangeEvent.signedOut) {
         _mqttClient?.disconnect();
@@ -1855,12 +2100,31 @@ class _RemoteDiagnosticsDialogState extends State<RemoteDiagnosticsDialog> {
     });
   }
 
+  Future<void> _loadLastCommand() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final savedCmd = prefs.getString(_lastCmdPrefsKey);
+      final savedFmt = prefs.getString(_lastFmtPrefsKey);
+      if (!mounted) return;
+      setState(() {
+        if (savedFmt != null && (savedFmt == 'Plaintext' || savedFmt == 'Hex')) {
+          _selectedFormat = savedFmt;
+        }
+        if (savedCmd != null && savedCmd.isNotEmpty) {
+          _commandController.text = savedCmd;
+        }
+      });
+    } catch (e) {
+      debugPrint('讀取歷史偵錯指令失敗: $e');
+    }
+  }
+
   @override
   void dispose() {
-    _authStateSubscription?.cancel(); 
+    _authStateSubscription?.cancel();
     _commandController.dispose();
     _scrollController.dispose();
-    _mqttClient?.disconnect(); 
+    _mqttClient?.disconnect();
     super.dispose();
   }
 
@@ -1897,7 +2161,7 @@ class _RemoteDiagnosticsDialogState extends State<RemoteDiagnosticsDialog> {
           _appendToTerminal('[系統] ❌ 權限不足，無法連線至非您擁有的設備');
           return;
         }
-      } catch(e) {
+      } catch (e) {
         _appendToTerminal('[系統] ❌ 權限驗證失敗');
         return;
       }
@@ -1912,18 +2176,18 @@ class _RemoteDiagnosticsDialogState extends State<RemoteDiagnosticsDialog> {
       _isConnecting = true;
       _connectedSn = targetSn;
     });
-    
-     _appendToTerminal('[系統] 正在與設備「$targetSn」建立連線中...');
+
+    _appendToTerminal('[系統] 正在與設備「$targetSn」建立連線中...');
 
     final clientId = 'flutter_admin_${DateTime.now().millisecondsSinceEpoch}';
-    
+
     _mqttClient = getMqttClient(clientId);
 
     _mqttClient!.logging(on: false);
     _mqttClient!.keepAlivePeriod = 60;
-    
+
     final connMessage = MqttConnectMessage()
-        .authenticateAs('FTESS', '84268760') 
+        .authenticateAs('FTESS', '84268760')
         .withClientIdentifier(clientId)
         .startClean();
     _mqttClient!.connectionMessage = connMessage;
@@ -1933,7 +2197,7 @@ class _RemoteDiagnosticsDialogState extends State<RemoteDiagnosticsDialog> {
       if (_mqttClient!.connectionStatus!.state == MqttConnectionState.connected) {
         final topic = 'inverter/telemetry/$targetSn';
         _mqttClient!.subscribe(topic, MqttQos.atMostOnce);
-        
+
         setState(() {
           _isConnected = true;
           _isConnecting = false;
@@ -1943,15 +2207,15 @@ class _RemoteDiagnosticsDialogState extends State<RemoteDiagnosticsDialog> {
         _mqttClient!.updates!.listen((List<MqttReceivedMessage<MqttMessage?>>? c) {
           final recMess = c![0].payload as MqttPublishMessage;
           final payloadString = String.fromCharCodes(recMess.payload.message);
-          
-          bool isRoutine = payloadString.startsWith('^D107') || 
-                           payloadString.startsWith('^D050') || 
+
+          bool isRoutine = payloadString.startsWith('^D107') ||
+                           payloadString.startsWith('^D050') ||
                            payloadString.startsWith('^D119') ||
                            payloadString.startsWith('^D092') ||
                            payloadString.startsWith('^D102') ||
                            payloadString.startsWith('^D008') ||
                            payloadString.startsWith('^D037');
-          
+
           bool isInGracePeriod = false;
           if (_lastManualSendTime != null) {
             final diff = DateTime.now().difference(_lastManualSendTime!);
@@ -1961,9 +2225,9 @@ class _RemoteDiagnosticsDialogState extends State<RemoteDiagnosticsDialog> {
           }
 
           if (_filterRoutine && isRoutine && !isInGracePeriod) {
-            return; 
+            return;
           }
-          
+
           String prefix = (isRoutine && !isInGracePeriod) ? '[輪詢數據]' : '[指令回覆訊息]';
           _appendToTerminal('$prefix $payloadString');
         });
@@ -1993,7 +2257,7 @@ class _RemoteDiagnosticsDialogState extends State<RemoteDiagnosticsDialog> {
       try {
         String cleanHex = cmd.replaceAll(RegExp(r'\s+'), '');
         if (cleanHex.length % 2 != 0) throw Exception('Hex 長度錯誤');
-        
+
         List<int> bytes = [];
         for (int i = 0; i < cleanHex.length; i += 2) {
           bytes.add(int.parse(cleanHex.substring(i, i + 2), radix: 16));
@@ -2006,32 +2270,51 @@ class _RemoteDiagnosticsDialogState extends State<RemoteDiagnosticsDialog> {
       }
     } else {
       String parsedCmd = cmd.replaceAll('<cr>', '\r').replaceAll('\\r', '\r');
-      
+
       if (!parsedCmd.endsWith('\r')) {
         parsedCmd += '\r';
       }
-      
+
       List<int> bytes = utf8.encode(parsedCmd);
       String safePayload = String.fromCharCodes(bytes);
       builder.addString(safePayload);
     }
 
-    _appendToTerminal('[發送指令] ${_commandController.text.trim()}');
+    _appendToTerminal('[發送指令] $cmd');
     setState(() {
       _isSending = true;
-      _lastManualSendTime = DateTime.now(); 
+      _lastManualSendTime = DateTime.now();
     });
 
     try {
       final commandTopic = 'inverter/command/$_connectedSn';
       _mqttClient!.publishMessage(commandTopic, MqttQos.atMostOnce, builder.payload!);
-      
+
       _appendToTerminal('[系統] 📡 指令已發送，等待設備回傳...');
+
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_lastCmdPrefsKey, cmd);
+      await prefs.setString(_lastFmtPrefsKey, _selectedFormat);
     } catch (e) {
       _appendToTerminal('[系統] ❌ 指令發送失敗: $e');
     } finally {
-      setState(() => _isSending = false);
-      _commandController.clear(); 
+      if (mounted) {
+        setState(() => _isSending = false);
+      }
+    }
+  }
+
+  void _onTapQuickCommand(String cmd, {bool sendImmediately = true}) {
+    setState(() {
+      _selectedFormat = 'Plaintext';
+      _commandController.text = cmd;
+      _commandController.selection = TextSelection.fromPosition(
+        TextPosition(offset: cmd.length),
+      );
+    });
+
+    if (_isConnected && !_isSending && sendImmediately) {
+      _sendCommand();
     }
   }
 
@@ -2048,7 +2331,7 @@ class _RemoteDiagnosticsDialogState extends State<RemoteDiagnosticsDialog> {
         ],
       ),
       content: SizedBox(
-        width: 650, 
+        width: 650,
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -2083,7 +2366,7 @@ class _RemoteDiagnosticsDialogState extends State<RemoteDiagnosticsDialog> {
                       _connectToMqtt(selection);
                     },
                     fieldViewBuilder: (context, controller, focusNode, onFieldSubmitted) {
-                      _snController = controller; 
+                      _snController = controller;
                       return TextField(
                         controller: controller,
                         focusNode: focusNode,
@@ -2105,7 +2388,7 @@ class _RemoteDiagnosticsDialogState extends State<RemoteDiagnosticsDialog> {
                           elevation: 4,
                           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                           child: ConstrainedBox(
-                            constraints: const BoxConstraints(maxHeight: 200, maxWidth: 300), 
+                            constraints: const BoxConstraints(maxHeight: 200, maxWidth: 300),
                             child: ListView.builder(
                               padding: EdgeInsets.zero,
                               shrinkWrap: true,
@@ -2144,7 +2427,7 @@ class _RemoteDiagnosticsDialogState extends State<RemoteDiagnosticsDialog> {
                       _connectToMqtt(_snController?.text.trim() ?? '');
                     }
                   },
-                  icon: _isConnecting 
+                  icon: _isConnecting
                     ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2))
                     : Icon(_isConnected ? Icons.link_off_rounded : Icons.link_rounded, size: 18, color: Colors.white),
                   label: Text(_isConnected ? '斷開' : '連線', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
@@ -2159,12 +2442,25 @@ class _RemoteDiagnosticsDialogState extends State<RemoteDiagnosticsDialog> {
                   child: TextField(
                     controller: _commandController,
                     enabled: _isConnected,
+                    onChanged: (_) => setState(() {}),
                     decoration: InputDecoration(
                       labelText: '發送指令',
                       hintText: _selectedFormat == 'Hex' ? '例如: 5E 50 30...' : '例如: ^P003WS',
                       isDense: true,
                       border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
                       focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: const BorderSide(color: Colors.teal, width: 2)),
+                      suffixIcon: _commandController.text.isNotEmpty
+                          ? IconButton(
+                              tooltip: '清空指令',
+                              icon: const Icon(Icons.clear_rounded, size: 16, color: Colors.black38),
+                              onPressed: !_isConnected
+                                  ? null
+                                  : () {
+                                      _commandController.clear();
+                                      setState(() {});
+                                    },
+                            )
+                          : null,
                     ),
                     onSubmitted: (_) => _sendCommand(),
                   ),
@@ -2173,6 +2469,7 @@ class _RemoteDiagnosticsDialogState extends State<RemoteDiagnosticsDialog> {
                 Expanded(
                   flex: 1,
                   child: DropdownButtonFormField<String>(
+                    key: ValueKey(_selectedFormat),
                     initialValue: _selectedFormat,
                     decoration: InputDecoration(
                       isDense: true,
@@ -2192,15 +2489,76 @@ class _RemoteDiagnosticsDialogState extends State<RemoteDiagnosticsDialog> {
                     elevation: 0,
                   ),
                   onPressed: (_isSending || !_isConnected) ? null : _sendCommand,
-                  icon: _isSending 
+                  icon: _isSending
                     ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2))
                     : const Icon(Icons.send_rounded, size: 18, color: Colors.white),
                   label: const Text('發送', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
                 )
               ],
             ),
-            
-            const SizedBox(height: 16),
+
+            const SizedBox(height: 10),
+
+            // 🎯 常用指令快捷按鈕列
+            const SizedBox(height: 16), // 與上方兩列間距統一為 16
+
+            // 🎯 方案 A：採用 InputDecorator，呈現與上方欄位一致的左上角壓線標籤外框
+            InputDecorator(
+              decoration: InputDecoration(
+                labelText: '快捷指令',
+                labelStyle: const TextStyle(fontSize: 14),
+                floatingLabelBehavior: FloatingLabelBehavior.always, // 強制讓標題固定浮在左上角壓線處
+                isDense: true,
+                contentPadding: const EdgeInsets.fromLTRB(12, 16, 12, 12),
+                border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(8),
+                  borderSide: const BorderSide(color: Colors.black38, width: 1.0),
+                ),
+              ),
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: _quickCommands.map((item) {
+                  final String label = item['label'] as String;
+                  final String cmd = item['cmd'] as String;
+                  final bool autoSend = (item['sendImmediately'] as bool?) ?? true;
+
+                  return Tooltip(
+                    message: _isConnected
+                        ? (autoSend ? '點擊立即發送 $cmd' : '點擊帶入 $cmd')
+                        : '點擊 $cmd（連線後可發送）',
+                    child: ActionChip(
+                      label: Text(
+                        label,
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: _isConnected ? Colors.teal.shade800 : Colors.black54,
+                        ),
+                      ),
+                      backgroundColor: _isConnected
+                          ? Colors.teal.withValues(alpha: 0.08)
+                          : Colors.grey.shade50,
+                      side: BorderSide(
+                        color: _isConnected
+                            ? Colors.teal.withValues(alpha: 0.35)
+                            : Colors.grey.shade300,
+                      ),
+                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 0),
+                      visualDensity: const VisualDensity(horizontal: -2, vertical: -3),
+                      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
+                      onPressed: _isSending
+                          ? null
+                          : () => _onTapQuickCommand(cmd, sendImmediately: autoSend),
+                    ),
+                  );
+                }).toList(),
+              ),
+            ),
+
+            const SizedBox(height: 10),
             Row(
               mainAxisAlignment: MainAxisAlignment.end,
               children: [
@@ -2218,13 +2576,13 @@ class _RemoteDiagnosticsDialogState extends State<RemoteDiagnosticsDialog> {
               ],
             ),
             const SizedBox(height: 8),
-            
+
             Container(
               width: double.infinity,
               height: 300,
               padding: const EdgeInsets.all(12),
               decoration: BoxDecoration(
-                color: const Color(0xFF1E1E1E), 
+                color: const Color(0xFF1E1E1E),
                 borderRadius: BorderRadius.circular(12),
                 border: Border.all(color: Colors.black87, width: 2),
               ),
@@ -2237,8 +2595,8 @@ class _RemoteDiagnosticsDialogState extends State<RemoteDiagnosticsDialog> {
                     child: SelectableText(
                       _terminalLines[index],
                       style: const TextStyle(
-                        fontFamily: 'Courier', 
-                        color: Colors.greenAccent, 
+                        fontFamily: 'Courier',
+                        color: Colors.greenAccent,
                         fontSize: 13,
                         height: 1.4
                       ),

@@ -65,30 +65,40 @@ class EnergyFlowPainter extends CustomPainter {
     final double scaleX = size.width / designWidth;
     final double scaleY = size.height / designHeight;
 
-    final Matrix4 scaleMatrix = Matrix4.identity()..scaleByVector3(vector_math.Vector3(scaleX, scaleY, 1.0));
+    // 🎯 以「手機窄版」標準寬度 (390px) 為 1.0 倍基準，讓手機寬版與窄版的管線粗細、光束覆蓋率及光球大小 100% 等比例一致
+    // 1. 光束長度比例：維持與畫布等比放大，確保動畫流動速度與全管線發光感 100% 不變！
+    final double pathScale = size.width / 390.0;
+
+    // 🎯 2. 管線粗細比例（關鍵修改）：
+    // 當畫布在「手機寬版」變大 (pathScale > 1.0) 時，抑制線條變粗的幅度！
+    // 預設係數 0.25 代表寬版只比窄版微增一點點（上限鎖在 1.15 倍）；
+    // 💡 如果你想讓寬版管線更細（跟窄版完全一樣 3.0px 甚至更細），直接把下方 1.0 + ... 改成固定 1.0 或 0.90 即可！
+    final double strokeScale = pathScale <= 1.0
+        ? pathScale.clamp(0.85, 1.0)
+        : (1.0 + (pathScale - 1.0) * 0.25).clamp(1.0, 1.15);
+
+    final Matrix4 scaleMatrix = Matrix4.identity()
+      ..scaleByVector3(vector_math.Vector3(scaleX, scaleY, 1.0));
 
     for (var config in pathConfigs) {
       Path originalPath = parseSvgPathData(config.svgPath);
       Path finalPath = originalPath.transform(scaleMatrix.storage);
-      final Path shadowPath = finalPath.shift(const Offset(5.5, 2.0));
+      final Path shadowPath = finalPath.shift(Offset(5.5 * strokeScale, 2.0 * strokeScale));
 
-      // 🎯 需求 2 解決：使用多層線條疊加模擬網頁版發光陰影
       if (!kIsWeb) {
-        // 手機版：維持原本的高效硬體模糊濾鏡
         final shadowPaint = Paint()
           ..color = Colors.black.withValues(alpha: 0.35)
           ..style = PaintingStyle.stroke
-          ..strokeWidth = 3.0
+          ..strokeWidth = 3.0 * strokeScale
           ..strokeCap = StrokeCap.round
-          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 4.0);
+          ..maskFilter = MaskFilter.blur(BlurStyle.normal, 4.0 * strokeScale);
         canvas.drawPath(shadowPath, shadowPaint);
       } else {
-        // 網頁版：使用 3 層遞減透明度與遞增寬度的線條疊加
         for (double w = 7.0; w >= 3.0; w -= 2.0) {
           final webShadow = Paint()
             ..color = Colors.black.withValues(alpha: 0.08)
             ..style = PaintingStyle.stroke
-            ..strokeWidth = w
+            ..strokeWidth = w * strokeScale
             ..strokeCap = StrokeCap.round;
           canvas.drawPath(shadowPath, webShadow);
         }
@@ -97,7 +107,7 @@ class EnergyFlowPainter extends CustomPainter {
       final baseLinePaint = Paint()
         ..color = config.baseLineColor
         ..style = PaintingStyle.stroke
-        ..strokeWidth = 3.0
+        ..strokeWidth = 3.0 * strokeScale
         ..strokeCap = StrokeCap.round;
 
       canvas.drawPath(finalPath, baseLinePaint);
@@ -109,72 +119,87 @@ class EnergyFlowPainter extends CustomPainter {
         double totalLength = pathMetric.length;
         if (totalLength <= 0) continue;
 
-        const double beamLength = 85.0;
+        // 🎯 光束長度隨畫布寬度等比例放大，確保在寬版下同樣保持手機窄版的全管線發光流動感
+        final double beamLength = 85.0 * pathScale;
         double curP = config.isReverse ? (1.0 - progress) : progress;
         double headDist = (curP * totalLength) % totalLength;
 
         double normalizedPos = headDist / totalLength;
         double fadeAlpha = 1.0;
-        const double fadeZone = 0.10; 
+        const double fadeZone = 0.10;
 
         if (normalizedPos < fadeZone) {
-          fadeAlpha = normalizedPos / fadeZone; 
+          fadeAlpha = normalizedPos / fadeZone;
         } else if (normalizedPos > 1.0 - fadeZone) {
-          fadeAlpha = (1.0 - normalizedPos) / fadeZone; 
+          fadeAlpha = (1.0 - normalizedPos) / fadeZone;
         }
 
         double startDist = headDist - beamLength;
         if (startDist >= 0) {
           Path segment = pathMetric.extractPath(startDist, headDist);
-          _drawGlowBeam(canvas, segment, config.particleColor, fadeAlpha); 
+          _drawGlowBeam(canvas, segment, config.particleColor, fadeAlpha, strokeScale);
         } else {
           Path headSegment = pathMetric.extractPath(0, headDist);
           Path tailSegment = pathMetric.extractPath(totalLength + startDist, totalLength);
-          _drawGlowBeam(canvas, headSegment, config.particleColor, fadeAlpha);
-          _drawGlowBeam(canvas, tailSegment, config.particleColor, fadeAlpha);
+          _drawGlowBeam(canvas, headSegment, config.particleColor, fadeAlpha, strokeScale);
+          _drawGlowBeam(canvas, tailSegment, config.particleColor, fadeAlpha, strokeScale);
         }
 
         Tangent? headTangent = pathMetric.getTangentForOffset(headDist);
         if (headTangent != null) {
           Offset headPos = headTangent.position;
 
-          Paint headGlow = Paint()
-            ..color = config.particleColor.withValues(alpha: 0.85 * fadeAlpha);
-
           if (!kIsWeb) {
-            headGlow.maskFilter = const MaskFilter.blur(BlurStyle.normal, 5.0);
+            Paint headGlow = Paint()
+              ..color = config.particleColor.withValues(alpha: 0.85 * fadeAlpha)
+              ..maskFilter = MaskFilter.blur(BlurStyle.normal, 5.0 * strokeScale);
+            canvas.drawCircle(headPos, 6.0 * strokeScale, headGlow);
+          } else {
+            // 網頁環境下以多層同心柔光模擬高斯模糊，避免出現生硬實心圓點
+            for (final layer in const [
+              [7.5, 0.14],
+              [5.4, 0.26],
+              [3.6, 0.45],
+            ]) {
+              canvas.drawCircle(
+                headPos,
+                layer[0] * strokeScale,
+                Paint()..color = config.particleColor.withValues(alpha: layer[1] * fadeAlpha),
+              );
+            }
           }
 
-          canvas.drawCircle(headPos, 6.0, headGlow);
-
           Paint headCore = Paint()..color = Colors.white.withValues(alpha: fadeAlpha);
-          canvas.drawCircle(headPos, 2.2, headCore);
+          canvas.drawCircle(headPos, 2.2 * strokeScale, headCore);
         }
       }
     }
   }
 
-  void _drawGlowBeam(Canvas canvas, Path path, Color color, double fadeAlpha) {
-    // 🎯 核心修改：判斷是否為網頁環境
+  void _drawGlowBeam(Canvas canvas, Path path, Color color, double fadeAlpha, double strokeScale) {
     if (!kIsWeb) {
-      // 手機版：維持原本具有透明度光暈效果的筆刷
       Paint blurGlowPaint = Paint()
-        ..color = color.withValues(alpha: 0.45 * fadeAlpha) 
+        ..color = color.withValues(alpha: 0.45 * fadeAlpha)
         ..style = PaintingStyle.stroke
-        ..strokeWidth = 3.2
+        ..strokeWidth = 3.2 * strokeScale
         ..strokeCap = StrokeCap.round;
-
       canvas.drawPath(path, blurGlowPaint);
+    } else {
+      Paint webOuterGlow = Paint()
+        ..color = color.withValues(alpha: 0.25 * fadeAlpha)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 5.2 * strokeScale
+        ..strokeCap = StrokeCap.round;
+      canvas.drawPath(path, webOuterGlow);
     }
 
-      // 核心光束 (Core Beam) 不受影響，網頁版只畫這個
-      Paint coreBeamPaint = Paint()
-        ..color = color.withValues(alpha: 1.0 * fadeAlpha)
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 3.0
-        ..strokeCap = StrokeCap.round;
+    Paint coreBeamPaint = Paint()
+      ..color = color.withValues(alpha: 1.0 * fadeAlpha)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 3.0 * strokeScale
+      ..strokeCap = StrokeCap.round;
 
-      canvas.drawPath(path, coreBeamPaint);
+    canvas.drawPath(path, coreBeamPaint);
   }
 
   @override

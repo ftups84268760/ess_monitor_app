@@ -3,6 +3,7 @@ import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../core/constants.dart';
+import '../widgets/weather_renderer.dart';
 import 'dashboard/inner_dashboard.dart';
 import 'w410s_provisioning_screen.dart';
 import '../utils/audit_logger.dart';
@@ -15,6 +16,10 @@ class GlobalDeviceState {
   static String sn = '';
   static int dashboardTabIndex = 0; // 🎯 記憶當前在：0總覽 / 1分析 / 2數據 / 3告警
 
+  // 🎯 新增：即時同步當前設備的天氣狀態給外層左側毛玻璃導覽列 (null 代表尚未進入設備或無天氣資料)
+  static final ValueNotifier<WeatherCondition?> activeWeatherNotifier =
+      ValueNotifier<WeatherCondition?>(null);
+  
   static void setDevice(String? id, bool online, String name, String deviceSn, {int tabIndex = 0}) {
     deviceId = id;
     isOnline = online;
