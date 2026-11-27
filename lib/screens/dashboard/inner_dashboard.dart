@@ -39,6 +39,7 @@ class _InnerDashboardNavigationState extends State<InnerDashboardNavigation> wit
   
   String _timeString = '';
   String _lunarString = '';
+  Timer? _clockTimer; // 🎯 新增：每 15 秒定期刷新時間與日夜狀態
   
   late bool _isDeviceOnline;
   RealtimeChannel? _deviceChannel;
@@ -46,6 +47,7 @@ class _InnerDashboardNavigationState extends State<InnerDashboardNavigation> wit
 
   List<Map<String, dynamic>> _notificationList = [];
   RealtimeChannel? _notificationChannel;
+  RealtimeChannel? _broadcastChannel; // 🎯 新增：專門管理 system_broadcasts 即時通道
   RealtimeChannel? _readReceiptsChannel;
 
   List<Map<String, dynamic>> _broadcastList = [];
@@ -74,7 +76,6 @@ class _InnerDashboardNavigationState extends State<InnerDashboardNavigation> wit
   @override
   void initState() {
     super.initState();
-    // 🎯 恢復上次記憶的分頁索引 (0:總覽, 1:分析, 2:數據, 3:告警)
     _currentIndex = GlobalDeviceState.dashboardTabIndex;
 
     WidgetsBinding.instance.addObserver(this); 
@@ -82,7 +83,7 @@ class _InnerDashboardNavigationState extends State<InnerDashboardNavigation> wit
     _authStateSubscription = Supabase.instance.client.auth.onAuthStateChange.listen((data) {
       if (data.event == AuthChangeEvent.signedOut) {
         if (_isBottomSheetOpen && mounted) {
-          Navigator.of(context, rootNavigator: true).pop();
+          Navigator.of(context).pop();
           _isBottomSheetOpen = false;
         }
       }
@@ -90,6 +91,10 @@ class _InnerDashboardNavigationState extends State<InnerDashboardNavigation> wit
     
     _isDeviceOnline = widget.isInverterOnline; 
     _updateTimeAndLunar(); 
+    // 🎯 每 15 秒自動檢查一次時間，確保跨越 18:00/06:00 時自動切換深淺色文字
+    _clockTimer = Timer.periodic(const Duration(seconds: 15), (_) {
+      if (mounted) _updateTimeAndLunar();
+    });
     
     _setupDeviceStatusSubscription();
     _setupForegroundMessaging();
@@ -109,6 +114,13 @@ class _InnerDashboardNavigationState extends State<InnerDashboardNavigation> wit
       Future.delayed(const Duration(seconds: 2), () {
         if (mounted) {
           _updateTimeAndLunar();
+          // 🎯 手機從背景喚醒時，主動重連 Realtime 並同步最新未讀紅點
+          _fetchCloudReadBroadcasts().then((_) {
+            _fetchNotifications();
+            _fetchBroadcasts();
+          });
+          _setupNotificationSubscription();
+          _setupDeviceStatusSubscription();
         }
       });
     }
@@ -188,7 +200,7 @@ class _InnerDashboardNavigationState extends State<InnerDashboardNavigation> wit
           
       if (mounted) {
         setState(() { 
-          _broadcastList = List<Map<String, dynamic>>.from(data); 
+          _broadcastList = List<Map<String, dynamic>>.from(data);
           _updateUnreadCounts(); 
         });
         _sheetSetState?.call(() {});
@@ -203,7 +215,7 @@ class _InnerDashboardNavigationState extends State<InnerDashboardNavigation> wit
             .limit(20);
         if (mounted) {
           setState(() { 
-            _broadcastList = List<Map<String, dynamic>>.from(data); 
+            _broadcastList = List<Map<String, dynamic>>.from(data);  
             _updateUnreadCounts(); 
           });
           _sheetSetState?.call(() {});
@@ -213,46 +225,88 @@ class _InnerDashboardNavigationState extends State<InnerDashboardNavigation> wit
   }
 
   void _setupNotificationSubscription() {
-    _notificationChannel = Supabase.instance.client.channel('public:device_notifications:id=eq.${widget.inverterSn}');
-    _notificationChannel!.onPostgresChanges(
-      event: PostgresChangeEvent.all,
-      schema: 'public',
-      table: 'device_notifications',
-      filter: PostgresChangeFilter(type: PostgresChangeFilterType.eq, column: 'device_id', value: widget.inverterSn),
-      callback: (payload) {
-        _fetchNotifications(); 
-      },
-    ).subscribe();
+    // 先清理舊通道，避免重複訂閱或殭屍連線
+    _notificationChannel?.unsubscribe();
+    _broadcastChannel?.unsubscribe();
+    _readReceiptsChannel?.unsubscribe();
 
-    Supabase.instance.client.channel('public:system_broadcasts_updates')
-      .onPostgresChanges(
-        event: PostgresChangeEvent.all,
-        schema: 'public',
-        table: 'system_broadcasts',
-        callback: (payload) { _fetchBroadcasts(); }
-      ).subscribe();
+    // 1. 監聽單機設備通知 (device_notifications)
+    _notificationChannel = Supabase.instance.client
+        .channel('public:device_notifications:${widget.inverterSn}')
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'device_notifications',
+          filter: PostgresChangeFilter(
+            type: PostgresChangeFilterType.eq,
+            column: 'device_id',
+            value: widget.inverterSn,
+          ),
+          callback: (payload) {
+            debugPrint('🔔 收到設備通知異動: ${payload.eventType}');
+            _fetchNotifications();
+          },
+        )
+        .subscribe();
 
+    // 🎯 2. 即時監聽官方公告 (system_broadcasts)：有新資料寫入時 0 延遲跳出小鈴鐺紅點！
+    _broadcastChannel = Supabase.instance.client
+        .channel('public:system_broadcasts_${widget.deviceDbId}')
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'system_broadcasts',
+          callback: (payload) {
+            debugPrint('📢 收到官方公告異動 (${payload.eventType}): ${payload.newRecord}');
+            // 若為新增公告 (INSERT)，立即將新資料插入列表頂端並更新紅點數字，無須等待 API 往返
+            if (payload.eventType == PostgresChangeEvent.insert && payload.newRecord.isNotEmpty) {
+              final newRecord = Map<String, dynamic>.from(payload.newRecord);
+              final newId = newRecord['id'].toString();
+              final exists = _broadcastList.any((b) => b['id'].toString() == newId);
+              if (!exists && mounted) {
+                setState(() {
+                  _broadcastList.insert(0, newRecord);
+                  _updateUnreadCounts();
+                });
+                _sheetSetState?.call(() {});
+              }
+            }
+            // 同步再向雲端確認一次完整清單
+            _fetchBroadcasts();
+          },
+        )
+        .subscribe((status, [error]) {
+          debugPrint('📡 system_broadcasts Realtime 狀態: $status');
+        });
+
+    // 3. 監聽已讀回條同步
     final userId = Supabase.instance.client.auth.currentUser?.id;
     if (userId != null) {
-      _readReceiptsChannel = Supabase.instance.client.channel('public:user_broadcast_reads_updates:user_id=eq.$userId');
-      _readReceiptsChannel!.onPostgresChanges(
-        event: PostgresChangeEvent.insert,
-        schema: 'public',
-        table: 'user_broadcast_reads',
-        filter: PostgresChangeFilter(type: PostgresChangeFilterType.eq, column: 'user_id', value: userId),
-        callback: (payload) {
-          if (mounted) {
-            final newReadId = payload.newRecord['broadcast_id'].toString();
-            if (!_readBroadcastIds.contains(newReadId)) {
-              setState(() {
-                _readBroadcastIds.add(newReadId);
-                _updateUnreadCounts();
-              });
-              _sheetSetState?.call(() {});
-            }
-          }
-        }
-      ).subscribe();
+      _readReceiptsChannel = Supabase.instance.client
+          .channel('public:user_broadcast_reads:$userId')
+          .onPostgresChanges(
+            event: PostgresChangeEvent.insert,
+            schema: 'public',
+            table: 'user_broadcast_reads',
+            filter: PostgresChangeFilter(
+              type: PostgresChangeFilterType.eq,
+              column: 'user_id',
+              value: userId,
+            ),
+            callback: (payload) {
+              if (mounted) {
+                final newReadId = payload.newRecord['broadcast_id'].toString();
+                if (!_readBroadcastIds.contains(newReadId)) {
+                  setState(() {
+                    _readBroadcastIds.add(newReadId);
+                    _updateUnreadCounts();
+                  });
+                  _sheetSetState?.call(() {});
+                }
+              }
+            },
+          )
+          .subscribe();
     }
   }
 
@@ -271,6 +325,7 @@ class _InnerDashboardNavigationState extends State<InnerDashboardNavigation> wit
 
   void _setupDeviceStatusSubscription() {
     if (widget.deviceDbId.isEmpty) return;
+    _deviceChannel?.unsubscribe();
     _deviceChannel = Supabase.instance.client.channel('public:devices_inner:id=eq.${widget.deviceDbId}');
     _deviceChannel!.onPostgresChanges(
       event: PostgresChangeEvent.update,
@@ -288,9 +343,11 @@ class _InnerDashboardNavigationState extends State<InnerDashboardNavigation> wit
   @override
   void dispose() { 
     WidgetsBinding.instance.removeObserver(this);
+    _clockTimer?.cancel();
     _authStateSubscription?.cancel(); 
     _deviceChannel?.unsubscribe(); 
     _notificationChannel?.unsubscribe(); 
+    _broadcastChannel?.unsubscribe(); // 🎯 釋放廣播監聽通道
     _readReceiptsChannel?.unsubscribe(); 
     _fcmSubscription?.cancel(); 
     super.dispose(); 
@@ -424,10 +481,11 @@ class _InnerDashboardNavigationState extends State<InnerDashboardNavigation> wit
     
     showModalBottomSheet(
       context: context,
-      useRootNavigator: true, // 🎯 底部通知選單使用頂層顯示
+      // 🎯 在寬螢幕/展開模式下設為 false，讓通知面板只從右側畫面底部滑出，不遮擋左側導覽列！
+      useRootNavigator: !context.useWideLayout,
       backgroundColor: Colors.transparent, 
       barrierColor: Colors.black.withValues(alpha: 0.25), 
-      isScrollControlled: true, 
+      isScrollControlled: true,
       builder: (context) {
         return StatefulBuilder( 
           builder: (BuildContext context, StateSetter setSheetState) {
@@ -616,34 +674,40 @@ class _InnerDashboardNavigationState extends State<InnerDashboardNavigation> wit
                                                     showDialog(
                                                       context: context,
                                                       builder: (BuildContext dialogContext) {
-                                                        return AlertDialog(
-                                                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-                                                          title: const Row(
-                                                            children: [
-                                                              Icon(Icons.warning_amber_rounded, color: Colors.redAccent),
-                                                              SizedBox(width: 8),
-                                                              Text('刪除確認', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
+                                                        return BackdropFilter(
+                                                          filter: ImageFilter.blur(sigmaX: 10, sigmaY: 10),
+                                                          child: AlertDialog(
+                                                            backgroundColor: Colors.black.withValues(alpha: 0.6),
+                                                            elevation: 0,
+                                                            shape: RoundedRectangleBorder(
+                                                              borderRadius: BorderRadius.circular(20),
+                                                              side: BorderSide(color: Colors.white.withValues(alpha: 0.2), width: 1.5),
+                                                            ),
+                                                            title: const Row(
+                                                              children: [
+                                                                Icon(Icons.warning_amber_rounded, color: Colors.redAccent, size: 22),
+                                                                SizedBox(width: 8),
+                                                                Text('刪除確認', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: Colors.white)),
+                                                              ],
+                                                            ),
+                                                            content: const Text(
+                                                              '確定要刪除所有系統通知嗎？\n此操作無法復原。',
+                                                              style: TextStyle(fontSize: 13, color: Colors.white70, height: 1.5),
+                                                            ),
+                                                            actions: [
+                                                              TextButton(
+                                                                onPressed: () => Navigator.pop(dialogContext),
+                                                                child: const Text('取消', style: TextStyle(color: Colors.grey)),
+                                                              ),
+                                                              TextButton(
+                                                                onPressed: () {
+                                                                  Navigator.pop(dialogContext);
+                                                                  _clearAllSystemNotifications(setSheetState);
+                                                                },
+                                                                child: const Text('確定刪除', style: TextStyle(color: Colors.redAccent, fontWeight: FontWeight.bold)),
+                                                              ),
                                                             ],
                                                           ),
-                                                          content: const Text('確定要刪除所有系統通知嗎？\n此操作無法復原。', style: TextStyle(fontSize: 14, height: 1.5)),
-                                                          actions: [
-                                                            TextButton(
-                                                              onPressed: () => Navigator.pop(dialogContext),
-                                                              child: const Text('取消', style: TextStyle(color: Colors.grey)),
-                                                            ),
-                                                            ElevatedButton(
-                                                              style: ElevatedButton.styleFrom(
-                                                                backgroundColor: Colors.redAccent,
-                                                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                                                                elevation: 0,
-                                                              ),
-                                                              onPressed: () {
-                                                                Navigator.pop(dialogContext);
-                                                                _clearAllSystemNotifications(setSheetState);
-                                                              },
-                                                              child: const Text('確定', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
-                                                            ),
-                                                          ],
                                                         );
                                                       },
                                                     );
@@ -810,7 +874,6 @@ class _InnerDashboardNavigationState extends State<InnerDashboardNavigation> wit
 
   bool _isHomeDarkEnv = false;
 
-  @override
   @override
   Widget build(BuildContext context) {
     final bool isWideScreen = context.useWideLayout;

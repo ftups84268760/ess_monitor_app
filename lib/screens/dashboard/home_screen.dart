@@ -13,6 +13,7 @@ import '../../widgets/weather_renderer.dart';
 import '../settings_screens.dart';
 import '../device_info_settings_screen.dart';
 import '../tou_settings_screen.dart';
+import '../device_list_screen.dart';
 
 class HomeScreen extends StatefulWidget {
   final String timeString; 
@@ -46,9 +47,9 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin, 
   // 調整這裡的數值並按 r (Hot Reload)，全選單卡片會立即同步改變透明度！
   // ==========================================
   static const double _kPanelOpacity = 0.35;        // 右側滑動面板外層大毛玻璃底板 (預設 35%)
-  static const double _kCardOpacity = 0.60;         // 選單內所有功能卡片統一透明度 (預設 50%)
-  static const double _kCardExpandedOpacity = 0.32; // 可收折卡片(收益/TOU/電池)展開後的內層底色 (預設 32%)
-  static const double _kCardBorderOpacity = 0.45;   // 卡片邊緣高光白框透明度 (預設 45%)
+  static const double _kCardOpacity = 0.50;         // 選單內所有功能卡片統一透明度 (預設 50%)
+  static const double _kCardExpandedOpacity = 0.25; // 可收折卡片(收益/TOU/電池)展開後的內層底色 (預設 32%)
+  static const double _kCardBorderOpacity = 0.35;   // 卡片邊緣高光白框透明度 (預設 45%)
   bool? _lastNotifiedDarkEnv;
   
   int? batterySoc;
@@ -872,7 +873,30 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin, 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        // 🎯 點擊「計價模式」直接開啟 ElectricityTariffScreen (電價方案頁面)
+        // 🎯 整合顯示：今日發電度數
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 4.0, horizontal: 2.0),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              const Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.solar_power_rounded, size: 14, color: Colors.teal),
+                  SizedBox(width: 4),
+                  Text('今日發電', style: TextStyle(fontSize: 12, color: Colors.black54, fontWeight: FontWeight.bold)),
+                ],
+              ),
+              Text(
+                todaySolar != null ? '${todaySolar!.toStringAsFixed(2)} kWh' : '--',
+                style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.teal),
+              ),
+            ],
+          ),
+        ),
+        const Divider(height: 10, color: Colors.black12),
+
+        // 點擊「計價模式」直接開啟 ElectricityTariffScreen (電價方案頁面)
         Material(
           color: Colors.transparent,
           child: InkWell(
@@ -1455,20 +1479,15 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin, 
   // (因為「手機寬版」的「設定」已移至左側毛玻璃導覽列「設備列表」的下方！)
   Widget _buildMobileExtraStatsAndSettings() {
     final bool isMobileWide = context.isMobileWideLayout;
+    final bool isDarkEnv = _isDarkWeather;
+    final Color settingsTextColor = isDarkEnv ? Colors.white : Colors.black87;
+    final Color settingsArrowColor = isDarkEnv ? Colors.white70 : Colors.black38;
+    final Color settingsDividerColor = isDarkEnv ? Colors.white24 : Colors.black12;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
       children: [
-        Row(
-          children: [
-            Expanded(child: _buildHalfMenuCard('今日發電', todaySolar != null ? '${todaySolar!.toStringAsFixed(2)} kWh' : '--', icon: Icons.solar_power_rounded)),
-            const SizedBox(width: 6),
-            Expanded(child: _buildHalfMenuCard('今日用電', todayLoad != null ? '${todayLoad!.toStringAsFixed(2)} kWh' : '--', icon: Icons.home_rounded)),
-          ],
-        ),
-        const SizedBox(height: 6),
-        
         Builder(
           builder: (context) {
             if (_cumulativeSolar == null || _cumulativeSolar == 0.0) {
@@ -1510,11 +1529,9 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin, 
           ],
         ),
 
-        // 🎯 關鍵優化：在「手機寬版 (isMobileWide)」下隱藏右側面板底部的「設定」，
-        // 改由左側導覽列「設備列表」下方的「設定」子項目統一開啟！
         if (!isMobileWide) ...[
           const SizedBox(height: 8),
-          const Divider(color: Colors.black12, height: 1),
+          Divider(color: settingsDividerColor, height: 1),
           const SizedBox(height: 4),
           Material(
             color: Colors.transparent,
@@ -1534,20 +1551,27 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin, 
                 );
                 _fetchRealLocationAndWeather();
               },
-              child: const Padding(
-                padding: EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
                 child: Row(
                   children: [
-                    CircleAvatar(
+                    const CircleAvatar(
                       backgroundColor: Colors.teal,
                       radius: 15,
                       child: Icon(Icons.settings_suggest_rounded, color: Colors.white, size: 16),
                     ),
-                    SizedBox(width: 12),
+                    const SizedBox(width: 12),
                     Expanded(
-                      child: Text('設定', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Colors.black87)),
+                      child: Text(
+                        '設定',
+                        style: TextStyle(
+                          fontWeight: FontWeight.bold,
+                          fontSize: 13,
+                          color: settingsTextColor,
+                        ),
+                      ),
                     ),
-                    Icon(Icons.arrow_forward_ios_rounded, size: 13, color: Colors.black38),
+                    Icon(Icons.arrow_forward_ios_rounded, size: 13, color: settingsArrowColor),
                   ],
                 ),
               ),
@@ -1588,24 +1612,30 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin, 
             ),
           ),
           
-          // ─── 🛡️ 第 2 層防護罩：前方數據與 3D 建築主視覺層 ───
+          // ─── 🛡️ 第 2 層防護罩：前方數據與 3D 建築主視覺層 (左右無間距滿版) ───
           Positioned.fill(
             top: kToolbarHeight + statusBarHeight - 12.0,
             bottom: isWideScreen ? 24.0 : MediaQuery.of(context).size.height * 0.33,
             child: RepaintBoundary(
               child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 12.0, vertical: 0.0),
+                // 🎯 關鍵修改：將原本的 horizontal: 12.0 改為 0.0，讓房屋底圖與能流線左右完全無間距貼齊螢幕邊緣！
+                padding: EdgeInsets.zero,
                 child: Column(
                   children: [
                     Builder(
                       builder: (context) {
                         final bool isDarkEnv = _isDarkWeather;
-                        // 🎯 當夜晚或深色天氣狀態改變時，自動通知外層 InnerDashboardNavigation 將逆變器名稱切換為白色！
-                        if (_lastNotifiedDarkEnv != isDarkEnv) {
+                        final WeatherCondition currentCondition = _getWeatherCondition(_currentWeatherCode);
+
+                        // 🎯 1. 當夜晚或深色天氣狀態改變時，自動通知外層 InnerDashboardNavigation 將逆變器名稱切換為白色
+                        // 🎯 2. 同步將當前天氣狀態廣播給 MainNavigationScreen，讓手機寬版左側選單在陰雨天跟著變暗！
+                        if (_lastNotifiedDarkEnv != isDarkEnv ||
+                            GlobalDeviceState.activeWeatherNotifier.value != currentCondition) {
                           _lastNotifiedDarkEnv = isDarkEnv;
                           WidgetsBinding.instance.addPostFrameCallback((_) {
                             if (mounted) {
                               widget.onDarkEnvChanged?.call(isDarkEnv);
+                              GlobalDeviceState.activeWeatherNotifier.value = currentCondition;
                             }
                           });
                         }
@@ -1613,27 +1643,31 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin, 
                         final Color subTextColor = isDarkEnv ? Colors.white70 : Colors.black87;
                         final Color highlightColor = isDarkEnv ? Colors.orangeAccent : Colors.teal.shade800;
 
-                        return Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          crossAxisAlignment: CrossAxisAlignment.start, 
-                          children: [
-                            Column(
-                              crossAxisAlignment: CrossAxisAlignment.center,
-                              children: [                         
-                                Text(
-                                  _getDateHeaderString(),
-                                  textAlign: TextAlign.center,
-                                  style: TextStyle(fontSize: 10, color: subTextColor, fontWeight: FontWeight.bold),
-                                ),
-                                const SizedBox(height: 2),
-                                Text(
-                                  '最後更新: $_lastUpdateTime',
-                                  textAlign: TextAlign.center,
-                                  style: TextStyle(fontSize: 9, color: highlightColor, fontWeight: FontWeight.w600),
-                                ),
-                              ],
-                            ),
-                          ],
+                        return Padding(
+                          // 頂部日期文字維持安全內距，避免極窄螢幕下貼邊
+                          padding: const EdgeInsets.symmetric(horizontal: 12.0),
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            crossAxisAlignment: CrossAxisAlignment.start, 
+                            children: [
+                              Column(
+                                crossAxisAlignment: CrossAxisAlignment.center,
+                                children: [                         
+                                  Text(
+                                    _getDateHeaderString(),
+                                    textAlign: TextAlign.center,
+                                    style: TextStyle(fontSize: 10, color: subTextColor, fontWeight: FontWeight.bold),
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    '最後更新: $_lastUpdateTime',
+                                    textAlign: TextAlign.center,
+                                    style: TextStyle(fontSize: 9, color: highlightColor, fontWeight: FontWeight.w600),
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ),
                         );
                       },
                     ),
@@ -1644,14 +1678,23 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin, 
                         return Expanded(
                           child: LayoutBuilder(
                             builder: (context, constraints) {
-                              double containerWidth = constraints.maxWidth;
-                              double containerHeight = constraints.maxHeight;
-                              double containerRatio = containerWidth / containerHeight;
+                              final double containerWidth = constraints.maxWidth;
+                              final double containerHeight = constraints.maxHeight;
+                              final double containerRatio = containerWidth / containerHeight;
                               double finalWidth, finalHeight;
-                              if (containerRatio > figmaRatio) { finalHeight = containerHeight; finalWidth = finalHeight * figmaRatio; } 
-                              else { finalWidth = containerWidth; finalHeight = finalWidth / figmaRatio; }
+                              if (containerRatio > figmaRatio) {
+                                finalHeight = containerHeight;
+                                finalWidth = finalHeight * figmaRatio;
+                              } else {
+                                finalWidth = containerWidth;
+                                finalHeight = finalWidth / figmaRatio;
+                              }
                               double getX(double figmaX) => (figmaX / figmaWidth) * finalWidth;
                               double getY(double figmaY) => (figmaY / figmaHeight) * finalHeight;
+
+                              // 💡 若覺得 energy_base_map.png 圖片本身左右還有一點點透明留白，
+                              // 可將下方 scale 從 1.0 微調為 1.04 ~ 1.08，底圖與電流線會同步等比放大且保持對齊！
+                              const double diagramScale = 1.0;
 
                               return Center(
                                 child: SizedBox(
@@ -1660,34 +1703,47 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin, 
                                   child: Stack(
                                     clipBehavior: Clip.none,
                                     children: [
-                                      Positioned(
-                                        left: finalWidth * 0.1,
-                                        right: finalWidth * 0.1,
-                                        bottom: finalHeight * 0.02, 
-                                        height: finalHeight * 0.15,
-                                        child: Container(
-                                          decoration: BoxDecoration(
-                                            borderRadius: BorderRadius.all(Radius.elliptical(finalWidth * 0.8, finalHeight * 0.15)),
-                                            boxShadow: [
-                                              BoxShadow(
-                                                color: Colors.black.withValues(alpha: 0.35),
-                                                blurRadius: 45, 
-                                                spreadRadius: 2,
-                                                offset: const Offset(0, 25), 
-                                              )
-                                            ],
-                                          ),
-                                        ),
-                                      ),
-                                      Positioned.fill(child: Image.asset('assets/images/energy_base_map.png', fit: BoxFit.fill)),
+                                      // 房屋底圖 + 陰影 + 動態能流線群組 (同步縮放，確保電流錨點不跑位)
                                       Positioned.fill(
-                                        child: CustomPaint(
-                                          painter: EnergyFlowPainter(
-                                            progress: _energyAnimationController.value,
-                                            dcAcPowerDirection: _effectiveDcAcDir, 
-                                            linePowerDirection: _effectiveLineDir,   
-                                            batteryPowerDirection: _effectiveBatteryDir, 
-                                            loadPower: _effectiveLoadPower, 
+                                        child: Transform.scale(
+                                          scale: diagramScale,
+                                          child: Stack(
+                                            clipBehavior: Clip.none,
+                                            children: [
+                                              Positioned(
+                                                left: finalWidth * 0.1,
+                                                right: finalWidth * 0.1,
+                                                bottom: finalHeight * 0.02, 
+                                                height: finalHeight * 0.15,
+                                                child: Container(
+                                                  decoration: BoxDecoration(
+                                                    borderRadius: BorderRadius.all(Radius.elliptical(finalWidth * 0.8, finalHeight * 0.15)),
+                                                    boxShadow: [
+                                                      BoxShadow(
+                                                        color: Colors.black.withValues(alpha: 0.35),
+                                                        blurRadius: 45, 
+                                                        spreadRadius: 2,
+                                                        offset: const Offset(0, 25), 
+                                                      )
+                                                    ],
+                                                  ),
+                                                ),
+                                              ),
+                                              Positioned.fill(
+                                                child: Image.asset('assets/images/energy_base_map.png', fit: BoxFit.fill),
+                                              ),
+                                              Positioned.fill(
+                                                child: CustomPaint(
+                                                  painter: EnergyFlowPainter(
+                                                    progress: _energyAnimationController.value,
+                                                    dcAcPowerDirection: _effectiveDcAcDir, 
+                                                    linePowerDirection: _effectiveLineDir,   
+                                                    batteryPowerDirection: _effectiveBatteryDir, 
+                                                    loadPower: _effectiveLoadPower, 
+                                                  ),
+                                                ),
+                                              ),
+                                            ],
                                           ),
                                         ),
                                       ),

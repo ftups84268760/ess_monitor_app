@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -5,11 +6,8 @@ import '../core/constants.dart';
 import '../widgets/weather_renderer.dart';
 import 'device_list_screen.dart';
 import 'profile_screen.dart';
-import 'settings_screens.dart'; // 🎯 新增：引入系統設定主選單，供左側導覽列直接推入右側區域
+import 'settings_screens.dart';
 
-// 🎯 路由深度與設定頁狀態監聽器：
-// 1. 偵測是否已從「設備列表」進入逆變器畫面 (isSubPage)
-// 2. 偵測目前是否正停留在該逆變器的「設定」或其子頁面中 (isSettingsActive)
 class _SubNavObserver extends NavigatorObserver {
   final void Function(bool isSubPage, bool isSettingsActive) onStateChanged;
   final List<Route<dynamic>> _routes = [];
@@ -18,7 +16,6 @@ class _SubNavObserver extends NavigatorObserver {
 
   void _notify() {
     final bool isSubPage = _routes.length > 1;
-    // 只要路由堆疊中包含 'device_settings'，代表目前正在檢視該逆變器的「設定」或設定子頁面
     final bool isSettingsActive = _routes.any((r) => r.settings.name == 'device_settings');
     WidgetsBinding.instance.addPostFrameCallback((_) {
       onStateChanged(isSubPage, isSettingsActive);
@@ -66,7 +63,7 @@ class MainNavigationScreen extends StatefulWidget {
   State<MainNavigationScreen> createState() => _MainNavigationScreenState();
 }
 
-class _MainNavigationScreenState extends State<MainNavigationScreen> {
+class _MainNavigationScreenState extends State<MainNavigationScreen> with WidgetsBindingObserver {
   int _currentIndex = 0;
   String _globalNickname = '載入中...';
   String _globalRole = '一般使用者';
@@ -74,7 +71,6 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
   String? _globalAvatarUrl;
   bool _isGlobalProfileLoading = true;
 
-  // 🎯 紀錄「監控區」是否已進入特定逆變器，以及是否正打開該逆變器的「設定」頁
   bool _isInMonitorSubPage = false;
   bool _isInDeviceSettings = false;
   bool _isInProfileSubPage = false;
@@ -86,16 +82,31 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
 
   static const double _sidebarWidth = 240.0;
 
+  // 🎯 追蹤當前小時，讓手機寬版左側選單底色隨白天 / 傍晚 / 夜晚(>18:00)自動切換
+  int _currentHour = DateTime.now().hour;
+  Timer? _sidebarTimeTimer;
+
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+
+    // 🎯 改為每 1 秒輕量比對一次小時數，手動調整系統時間測試或整點跨越時 1 秒內立即變色！
+    _sidebarTimeTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      final int nowHour = DateTime.now().hour;
+      if (mounted && nowHour != _currentHour) {
+        setState(() {
+          _currentHour = nowHour;
+        });
+      }
+    });
+
     _monitorNavObserver = _SubNavObserver(
       onStateChanged: (inSubPage, inSettings) {
         if (mounted && (_isInMonitorSubPage != inSubPage || _isInDeviceSettings != inSettings)) {
           setState(() {
             _isInMonitorSubPage = inSubPage;
             _isInDeviceSettings = inSettings;
-            // 當退回設備列表首頁 (不再處於子頁面) 時，自動清空選取的機台狀態
             if (!inSubPage) {
               GlobalDeviceState.clear();
             }
@@ -111,6 +122,76 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
       },
     );
     _syncUserProfileFromServer();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (mounted) {
+      final int nowHour = DateTime.now().hour;
+      if (nowHour != _currentHour) {
+        setState(() {
+          _currentHour = nowHour;
+        });
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _sidebarTimeTimer?.cancel();
+    super.dispose();
+  }
+
+  // 🎯 依「時間區段」與「即時天氣狀態」決定左側選單毛玻璃漸層底色
+  List<Color> _getSidebarGradientColors(WeatherCondition? activeCondition) {
+    final bool isNight = _currentHour >= 18 || _currentHour < 6;
+
+    // 判斷是否處於陰天、雨天、雷雨、颱風或下雪等深色天氣 (僅在進入逆變器子頁面時生效)
+    final bool isDarkWeather = _isInMonitorSubPage &&
+        activeCondition != null &&
+        (activeCondition == WeatherCondition.cloudy ||
+         activeCondition == WeatherCondition.rainy ||
+         activeCondition == WeatherCondition.thunderstorm ||
+         activeCondition == WeatherCondition.typhoon ||
+         activeCondition == WeatherCondition.snow);
+
+    // 1. 晚上時間 (18:00 ~ 05:59)：深邃午夜藍黑毛玻璃
+    if (isNight) {
+      return [
+        const Color(0xFF0F172A).withValues(alpha: 0.62),
+        const Color(0xFF090D16).withValues(alpha: 0.72),
+      ];
+    }
+
+    // 2. 白天遇到陰天 / 下雨 / 雷雨 / 颱風：沉穩烏雲藍灰毛玻璃，與右側暗色天氣無縫融合！
+    if (isDarkWeather) {
+      final bool isStorm = activeCondition == WeatherCondition.thunderstorm ||
+          activeCondition == WeatherCondition.typhoon;
+      return isStorm
+          ? [
+              const Color(0xFF131B2E).withValues(alpha: 0.58),
+              const Color(0xFF0B111E).withValues(alpha: 0.66),
+            ]
+          : [
+              const Color(0xFF1E293B).withValues(alpha: 0.48),
+              const Color(0xFF0F172A).withValues(alpha: 0.56),
+            ];
+    }
+
+    // 3. 傍晚黃昏過渡 (17:00 ~ 17:59)：暮色深藍灰毛玻璃
+    if (_currentHour == 17) {
+      return [
+        const Color(0xFF1E3A5F).withValues(alpha: 0.38),
+        const Color(0xFF0F2942).withValues(alpha: 0.34),
+      ];
+    }
+
+    // 4. 白天晴朗 / 多雲時晴 (06:00 ~ 16:59)：維持通透青藍毛玻璃
+    return [
+      const Color(0xFF146B60).withValues(alpha: 0.28),
+      const Color(0xFF0D4740).withValues(alpha: 0.22),
+    ];
   }
 
   Future<void> _syncUserProfileFromServer() async {
@@ -157,20 +238,17 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
     }
   }
 
-  // 🎯 點擊左側「設定」子項目時：在右側局部 Navigator 開啟當前逆變器專屬的「系統設定」頁面
   void _onTapSidebarDeviceSettings() {
     final String? targetDeviceId = GlobalDeviceState.deviceId;
     final String targetSn = GlobalDeviceState.sn;
     if (targetDeviceId == null || targetDeviceId.isEmpty) return;
 
-    // 若原本在「我的」分頁，先切回第 0 頁 (監控區)
     if (_currentIndex != 0) {
       setState(() {
         _currentIndex = 0;
       });
     }
 
-    // 若目前已經在「設定」或其子頁面 (如電價方案/排程設定)，點擊左側「設定」會退回「系統設定」主選單，避免重複堆疊
     if (_isInDeviceSettings) {
       _monitorNavigatorKey.currentState?.popUntil(
         (route) => route.settings.name == 'device_settings' || route.isFirst,
@@ -178,7 +256,6 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
       return;
     }
 
-    // 推入當前逆變器專屬的 SettingsSubMenuScreen 至右側區域
     _monitorNavigatorKey.currentState?.push(
       MaterialPageRoute(
         settings: const RouteSettings(name: 'device_settings'),
@@ -191,9 +268,8 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
     );
   }
 
-  // 🎯 手機寬版專用：高通透感無邊線毛玻璃左側導覽列
-  Widget _buildMobileWideSidebar() {
-    // 是否顯示「設定」子按鈕：當進入某台逆變器的「總覽」或相關子頁面時顯示，退出時自動隱藏！
+  // 🎯 手機寬版專用：隨時間與陰雨天氣自動變換底色的毛玻璃左側導覽列
+  Widget _buildMobileWideSidebar(WeatherCondition? activeCondition) {
     final bool showDeviceSettingsButton =
         _isInMonitorSubPage && (GlobalDeviceState.deviceId != null);
 
@@ -202,15 +278,14 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
       child: ClipRect(
         child: BackdropFilter(
           filter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
-          child: Container(
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 300),
+            curve: Curves.easeInOut,
             decoration: BoxDecoration(
               gradient: LinearGradient(
                 begin: Alignment.topLeft,
                 end: Alignment.bottomRight,
-                colors: [
-                  const Color(0xFF146B60).withValues(alpha: 0.28),
-                  const Color(0xFF0D4740).withValues(alpha: 0.22),
-                ],
+                colors: _getSidebarGradientColors(activeCondition),
               ),
             ),
             child: SafeArea(
@@ -233,7 +308,6 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
                   ),
                   const SizedBox(height: 36),
 
-                  // 1. 「設備列表」主按鈕 (點擊直接回到設備列表頁面，同時自動收起下方的「設定」)
                   _buildSidebarItem(
                     icon: Icons.grid_view_rounded,
                     label: '設備列表',
@@ -244,14 +318,12 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
                           _currentIndex = 0;
                         });
                       } else {
-                        // 退回設備列表首頁，_monitorNavObserver 會自動將 _isInMonitorSubPage 設為 false 並隱藏「設定」按鈕
                         _monitorNavigatorKey.currentState?.popUntil((route) => route.isFirst);
                         GlobalDeviceState.clear();
                       }
                     },
                   ),
 
-                  // 🎯 2. 動態展開的「設定」子按鈕 (僅在進入逆變器時顯示於「設備列表」下方，字體較小，並自動將「我的」往下推)
                   AnimatedSize(
                     duration: const Duration(milliseconds: 220),
                     curve: Curves.easeInOut,
@@ -271,7 +343,6 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
 
                   const SizedBox(height: 8),
 
-                  // 3. 「我的」主按鈕 (會隨著上方「設定」出現/消失自動往下或往上排列)
                   _buildSidebarItem(
                     icon: Icons.person_pin_rounded,
                     label: '我的',
@@ -355,7 +426,6 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
     );
   }
 
-  // 主選單項目 (設備列表、我的 - 字體 16px)
   Widget _buildSidebarItem({
     required IconData icon,
     required String label,
@@ -411,7 +481,6 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
     );
   }
 
-  // 🎯 子選單項目 (專供「設備列表」下方的「設定」使用：適度縮排 + 較小字體 14px + 較小圖示 18px)
   Widget _buildSidebarSubItem({
     required IconData icon,
     required String label,
@@ -419,7 +488,7 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
     required VoidCallback onTap,
   }) {
     return Padding(
-      padding: const EdgeInsets.only(left: 28, right: 12), // 左側微幅縮排，呈現清晰的從屬層級感
+      padding: const EdgeInsets.only(left: 28, right: 12),
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: onTap,
@@ -445,7 +514,7 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
                   Icon(
                     icon,
                     color: isSelected ? Colors.tealAccent : Colors.white70,
-                    size: 18, // 較小圖示
+                    size: 18,
                   ),
                   const SizedBox(width: 12),
                   Expanded(
@@ -453,7 +522,7 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
                       label,
                       style: TextStyle(
                         color: isSelected ? Colors.white : Colors.white70,
-                        fontSize: 14, // 較小字體 (主選單為 16)
+                        fontSize: 14,
                         fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
                       ),
                     ),
@@ -478,7 +547,6 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
             return MaterialPageRoute(
               builder: (context) => DeviceListScreen(
                 onSelectedInverterChanged: (deviceDbId, isOnline, customName, sn) {
-                  // 當點選逆變器卡片時，觸發重建以確保左側選單即時讀取最新機台資訊
                   if (mounted) setState(() {});
                 },
                 accountType: _globalRole,
@@ -542,31 +610,48 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
         body: MediaQuery.removePadding(
           context: context,
           removeLeft: isMobileWide,
-          child: Stack(
-            children: [
-              if (isMobileWide)
-                const Positioned.fill(
-                  child: RepaintBoundary(
-                    child: RealisticWeatherBg(
-                      condition: WeatherCondition.sunny,
-                      child: SizedBox.shrink(),
+          child: ValueListenableBuilder<WeatherCondition?>(
+            valueListenable: GlobalDeviceState.activeWeatherNotifier,
+            builder: (context, activeWeather, _) {
+              // 在逆變器監控頁內採用該設備即時天氣；退回設備列表或「我的」分頁則採用晴天日夜底圖
+              final WeatherCondition effectiveBgCondition =
+                  (_currentIndex == 0 && _isInMonitorSubPage && activeWeather != null)
+                      ? activeWeather
+                      : WeatherCondition.sunny;
+
+              return Stack(
+                children: [
+                  if (isMobileWide)
+                    Positioned.fill(
+                      child: RepaintBoundary(
+                        child: AnimatedSwitcher(
+                          duration: const Duration(milliseconds: 400),
+                          child: RealisticWeatherBg(
+                            key: ValueKey('wide_bg_${_currentHour}_$effectiveBgCondition'),
+                            condition: effectiveBgCondition,
+                            child: const SizedBox.shrink(),
+                          ),
+                        ),
+                      ),
                     ),
+
+                  Positioned.fill(
+                    left: isMobileWide ? _sidebarWidth : 0.0,
+                    child: _buildSharedBodyContent(),
                   ),
-                ),
 
-              Positioned.fill(
-                left: isMobileWide ? _sidebarWidth : 0.0,
-                child: _buildSharedBodyContent(),
-              ),
-
-              if (isMobileWide)
-                Positioned(
-                  top: 0,
-                  bottom: 0,
-                  left: 0,
-                  child: _buildMobileWideSidebar(),
-                ),
-            ],
+                  if (isMobileWide)
+                    Positioned(
+                      top: 0,
+                      bottom: 0,
+                      left: 0,
+                      child: _buildMobileWideSidebar(
+                        _currentIndex == 0 ? activeWeather : null,
+                      ),
+                    ),
+                ],
+              );
+            },
           ),
         ),
         bottomNavigationBar: shouldHideBottomNav
