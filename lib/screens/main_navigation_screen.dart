@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:ui';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../core/constants.dart';
 import '../widgets/weather_renderer.dart';
@@ -8,9 +9,20 @@ import 'device_list_screen.dart';
 import 'profile_screen.dart';
 import 'settings_screens.dart';
 
+typedef NavRoute = Route<dynamic>;
+typedef NavRouteList = List<NavRoute>;
+
+// ==========================================
+// 🎨 全站共用 Tesla 曜石黑外殼色票
+// ==========================================
+const Color _kObsidianBg = Color(0xFF0A0E14);
+const Color _kNavBarDarkBg = Color(0xFF080B10);
+const Color _kDarkCardBg = Color(0xFF1E2631);
+const Color _kAccentTeal = Color(0xFF2DD4BF);
+
 class _SubNavObserver extends NavigatorObserver {
   final void Function(bool isSubPage, bool isSettingsActive) onStateChanged;
-  final List<Route<dynamic>> _routes = [];
+  final NavRouteList _routes = [];
 
   _SubNavObserver({required this.onStateChanged});
 
@@ -23,27 +35,27 @@ class _SubNavObserver extends NavigatorObserver {
   }
 
   @override
-  void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) {
+  void didPush(NavRoute route, NavRoute? previousRoute) {
     _routes.add(route);
     _notify();
   }
 
   @override
-  void didPop(Route<dynamic> route, Route<dynamic>? previousRoute) {
+  void didPop(NavRoute route, NavRoute? previousRoute) {
     _routes.remove(route);
     _notify();
   }
 
   @override
-  void didRemove(Route<dynamic> route, Route<dynamic>? previousRoute) {
+  void didRemove(NavRoute route, NavRoute? previousRoute) {
     _routes.remove(route);
     _notify();
   }
 
   @override
-  void didReplace({Route<dynamic>? newRoute, Route<dynamic>? oldRoute}) {
+  void didReplace({NavRoute? newRoute, NavRoute? oldRoute}) {
     if (oldRoute != null) {
-      final idx = _routes.indexOf(oldRoute);
+      final int idx = _routes.indexOf(oldRoute);
       if (idx != -1 && newRoute != null) {
         _routes[idx] = newRoute;
       } else {
@@ -64,10 +76,13 @@ class MainNavigationScreen extends StatefulWidget {
 }
 
 class _MainNavigationScreenState extends State<MainNavigationScreen> with WidgetsBindingObserver {
+  static const double _sidebarWidth = 240.0;
+
   int _currentIndex = 0;
   String _globalNickname = '載入中...';
   String _globalRole = '一般使用者';
   String _globalEmail = '';
+  String? _rawAvatarUrl;
   String? _globalAvatarUrl;
   bool _isGlobalProfileLoading = true;
 
@@ -80,26 +95,16 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> with Widget
   final GlobalKey<NavigatorState> _monitorNavigatorKey = GlobalKey<NavigatorState>();
   final GlobalKey<NavigatorState> _profileNavigatorKey = GlobalKey<NavigatorState>();
 
-  static const double _sidebarWidth = 240.0;
-
-  // 🎯 追蹤當前小時，讓手機寬版左側選單底色隨白天 / 傍晚 / 夜晚(>18:00)自動切換
   int _currentHour = DateTime.now().hour;
   Timer? _sidebarTimeTimer;
+
+  SupabaseClient get _supabase => Supabase.instance.client;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-
-    // 🎯 改為每 1 秒輕量比對一次小時數，手動調整系統時間測試或整點跨越時 1 秒內立即變色！
-    _sidebarTimeTimer = Timer.periodic(const Duration(seconds: 1), (_) {
-      final int nowHour = DateTime.now().hour;
-      if (mounted && nowHour != _currentHour) {
-        setState(() {
-          _currentHour = nowHour;
-        });
-      }
-    });
+    _startHourCheckTimer();
 
     _monitorNavObserver = _SubNavObserver(
       onStateChanged: (inSubPage, inSettings) {
@@ -114,6 +119,7 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> with Widget
         }
       },
     );
+
     _profileNavObserver = _SubNavObserver(
       onStateChanged: (inSubPage, _) {
         if (mounted && _isInProfileSubPage != inSubPage) {
@@ -121,18 +127,32 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> with Widget
         }
       },
     );
+
     _syncUserProfileFromServer();
+  }
+
+  void _startHourCheckTimer() {
+    _sidebarTimeTimer?.cancel();
+    _sidebarTimeTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      final int nowHour = DateTime.now().hour;
+      if (mounted && nowHour != _currentHour) {
+        setState(() => _currentHour = nowHour);
+      }
+    });
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (mounted) {
-      final int nowHour = DateTime.now().hour;
-      if (nowHour != _currentHour) {
-        setState(() {
-          _currentHour = nowHour;
-        });
+    if (state == AppLifecycleState.resumed) {
+      if (mounted) {
+        final int nowHour = DateTime.now().hour;
+        if (nowHour != _currentHour) {
+          setState(() => _currentHour = nowHour);
+        }
+        _startHourCheckTimer();
       }
+    } else if (state == AppLifecycleState.paused || state == AppLifecycleState.inactive) {
+      _sidebarTimeTimer?.cancel();
     }
   }
 
@@ -143,96 +163,107 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> with Widget
     super.dispose();
   }
 
-  // 🎯 依「時間區段」與「即時天氣狀態」決定左側選單毛玻璃漸層底色
+  // 🎯 智慧判斷左側毛玻璃導覽列漸層色：
+  // 1. 在「設備列表」或「我的」等曜石黑頁籤時，採用純粹黑曜石深藍灰底色，與右側無縫銜接；
+  // 2. 進入「逆變器總覽」時，隨白天藍天、黃昏、夜晚與陰雨天氣動態過渡！
   List<Color> _getSidebarGradientColors(WeatherCondition? activeCondition) {
-    final bool isNight = _currentHour >= 18 || _currentHour < 6;
+    final bool isViewingInverterDashboard = _currentIndex == 0 && _isInMonitorSubPage;
 
-    // 判斷是否處於陰天、雨天、雷雨、颱風或下雪等深色天氣 (僅在進入逆變器子頁面時生效)
-    final bool isDarkWeather = _isInMonitorSubPage &&
-        activeCondition != null &&
-        (activeCondition == WeatherCondition.cloudy ||
-         activeCondition == WeatherCondition.rainy ||
-         activeCondition == WeatherCondition.thunderstorm ||
-         activeCondition == WeatherCondition.typhoon ||
-         activeCondition == WeatherCondition.snow);
-
-    // 1. 晚上時間 (18:00 ~ 05:59)：深邃午夜藍黑毛玻璃
-    if (isNight) {
+    if (!isViewingInverterDashboard) {
       return [
-        const Color(0xFF0F172A).withValues(alpha: 0.62),
-        const Color(0xFF090D16).withValues(alpha: 0.72),
+        const Color(0xFF0F151F).withValues(alpha: 0.90),
+        const Color(0xFF080B11).withValues(alpha: 0.96),
       ];
     }
 
-    // 2. 白天遇到陰天 / 下雨 / 雷雨 / 颱風：沉穩烏雲藍灰毛玻璃，與右側暗色天氣無縫融合！
+    final bool isNight = _currentHour >= 18 || _currentHour < 6;
+    final bool isDarkWeather = activeCondition != null &&
+        (activeCondition == WeatherCondition.cloudy ||
+            activeCondition == WeatherCondition.rainy ||
+            activeCondition == WeatherCondition.thunderstorm ||
+            activeCondition == WeatherCondition.typhoon ||
+            activeCondition == WeatherCondition.snow);
+
+    if (isNight) {
+      return [
+        const Color(0xFF0F172A).withValues(alpha: 0.68),
+        const Color(0xFF080B12).withValues(alpha: 0.82),
+      ];
+    }
+
     if (isDarkWeather) {
       final bool isStorm = activeCondition == WeatherCondition.thunderstorm ||
           activeCondition == WeatherCondition.typhoon;
       return isStorm
           ? [
-              const Color(0xFF131B2E).withValues(alpha: 0.58),
-              const Color(0xFF0B111E).withValues(alpha: 0.66),
+              const Color(0xFF131B2E).withValues(alpha: 0.64),
+              const Color(0xFF090D16).withValues(alpha: 0.78),
             ]
           : [
-              const Color(0xFF1E293B).withValues(alpha: 0.48),
-              const Color(0xFF0F172A).withValues(alpha: 0.56),
+              const Color(0xFF1E293B).withValues(alpha: 0.54),
+              const Color(0xFF0F172A).withValues(alpha: 0.68),
             ];
     }
 
-    // 3. 傍晚黃昏過渡 (17:00 ~ 17:59)：暮色深藍灰毛玻璃
     if (_currentHour == 17) {
       return [
-        const Color(0xFF1E3A5F).withValues(alpha: 0.38),
-        const Color(0xFF0F2942).withValues(alpha: 0.34),
+        const Color(0xFF1E3A5F).withValues(alpha: 0.44),
+        const Color(0xFF0C1929).withValues(alpha: 0.62),
       ];
     }
 
-    // 4. 白天晴朗 / 多雲時晴 (06:00 ~ 16:59)：維持通透青藍毛玻璃
     return [
-      const Color(0xFF146B60).withValues(alpha: 0.28),
-      const Color(0xFF0D4740).withValues(alpha: 0.22),
+      const Color(0xFF115E59).withValues(alpha: 0.34),
+      const Color(0xFF091E26).withValues(alpha: 0.56),
     ];
   }
 
-  Future<void> _syncUserProfileFromServer() async {
+  Future<void> _syncUserProfileFromServer({bool forceBustAvatar = false}) async {
     try {
-      final user = Supabase.instance.client.auth.currentUser;
-      if (user == null) return;
+      final user = _supabase.auth.currentUser;
+      if (user == null) {
+        if (mounted) setState(() => _isGlobalProfileLoading = false);
+        return;
+      }
 
-      await Future.delayed(const Duration(milliseconds: 300));
-
-      final data = await Supabase.instance.client
+      final data = await _supabase
           .from('profiles')
           .select()
           .eq('id', user.id)
-          .single();
+          .maybeSingle();
+
       if (mounted) {
         setState(() {
-          _globalNickname = data['nickname'] ?? '未命名用戶';
-          _globalRole = data['role'] ?? '一般使用者';
-          _globalEmail = user.email ?? '';
+          if (data != null) {
+            _globalNickname = (data['nickname'] ?? '未命名用戶').toString();
+            _globalRole = (data['role'] ?? '一般使用者').toString();
+            _globalEmail = user.email ?? '';
 
-          if (data['push_notifications_enabled'] != null) {
-            GlobalState.isPushNotificationEnabled = data['push_notifications_enabled'] as bool;
-          }
-          if (data['backup_protection_enabled'] != null) {
-            GlobalState.isBackupProtectionEnabled = data['backup_protection_enabled'] as bool;
-          }
+            if (data['push_notifications_enabled'] != null) {
+              GlobalState.isPushNotificationEnabled = data['push_notifications_enabled'] as bool;
+            }
+            if (data['backup_protection_enabled'] != null) {
+              GlobalState.isBackupProtectionEnabled = data['backup_protection_enabled'] as bool;
+            }
 
-          final String? rawUrl = data['avatar_url'];
-          if (rawUrl != null) {
-            _globalAvatarUrl = "$rawUrl?cache=${DateTime.now().microsecondsSinceEpoch}";
-          } else {
-            _globalAvatarUrl = null;
+            final String? incomingUrl = data['avatar_url']?.toString();
+            if (incomingUrl == null || incomingUrl.isEmpty) {
+              _rawAvatarUrl = null;
+              _globalAvatarUrl = null;
+            } else if (forceBustAvatar || incomingUrl != _rawAvatarUrl) {
+              _rawAvatarUrl = incomingUrl;
+              _globalAvatarUrl = '$incomingUrl?cache=${DateTime.now().millisecondsSinceEpoch}';
+            }
           }
           _isGlobalProfileLoading = false;
         });
       }
     } catch (e) {
+      debugPrint('同步個人檔案失敗: $e');
       if (mounted) {
         setState(() {
           _isGlobalProfileLoading = false;
-          _globalNickname = '儲能工程師';
+          if (_globalNickname == '載入中...') _globalNickname = '儲能工程師';
         });
       }
     }
@@ -244,9 +275,7 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> with Widget
     if (targetDeviceId == null || targetDeviceId.isEmpty) return;
 
     if (_currentIndex != 0) {
-      setState(() {
-        _currentIndex = 0;
-      });
+      setState(() => _currentIndex = 0);
     }
 
     if (_isInDeviceSettings) {
@@ -259,7 +288,7 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> with Widget
     _monitorNavigatorKey.currentState?.push(
       MaterialPageRoute(
         settings: const RouteSettings(name: 'device_settings'),
-        builder: (context) => SettingsSubMenuScreen(
+        builder: (_) => SettingsSubMenuScreen(
           deviceDbId: targetDeviceId,
           accountType: _globalRole,
           inverterSn: targetSn,
@@ -268,7 +297,18 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> with Widget
     );
   }
 
-  // 🎯 手機寬版專用：隨時間與陰雨天氣自動變換底色的毛玻璃左側導覽列
+  void _switchToProfileTab() {
+    if (_currentIndex != 1) {
+      setState(() => _currentIndex = 1);
+      _syncUserProfileFromServer();
+    } else {
+      _profileNavigatorKey.currentState?.popUntil((route) => route.isFirst);
+    }
+  }
+
+  // ==========================================
+  // 🧭 手機寬版／展開模式專屬曜石毛玻璃側邊欄
+  // ==========================================
   Widget _buildMobileWideSidebar(WeatherCondition? activeCondition) {
     final bool showDeviceSettingsButton =
         _isInMonitorSubPage && (GlobalDeviceState.deviceId != null);
@@ -287,6 +327,9 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> with Widget
                 end: Alignment.bottomRight,
                 colors: _getSidebarGradientColors(activeCondition),
               ),
+              border: Border(
+                right: BorderSide(color: Colors.white.withValues(alpha: 0.10), width: 1.0),
+              ),
             ),
             child: SafeArea(
               left: false,
@@ -295,18 +338,19 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> with Widget
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   const SizedBox(height: 28),
+                  // ✅ 修改後（僅保留純文字標題並水平置中）：
                   const Center(
                     child: Text(
                       'FTESS Home',
                       style: TextStyle(
                         color: Colors.white,
                         fontSize: 22,
-                        fontWeight: FontWeight.bold,
+                        fontWeight: FontWeight.normal,
                         letterSpacing: 0.8,
                       ),
                     ),
                   ),
-                  const SizedBox(height: 36),
+                  const SizedBox(height: 34),
 
                   _buildSidebarItem(
                     icon: Icons.grid_view_rounded,
@@ -314,9 +358,7 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> with Widget
                     isSelected: _currentIndex == 0 && !_isInDeviceSettings,
                     onTap: () {
                       if (_currentIndex != 0) {
-                        setState(() {
-                          _currentIndex = 0;
-                        });
+                        setState(() => _currentIndex = 0);
                       } else {
                         _monitorNavigatorKey.currentState?.popUntil((route) => route.isFirst);
                         GlobalDeviceState.clear();
@@ -347,73 +389,66 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> with Widget
                     icon: Icons.person_pin_rounded,
                     label: '我的',
                     isSelected: _currentIndex == 1,
-                    onTap: () {
-                      if (_currentIndex != 1) {
-                        setState(() {
-                          _currentIndex = 1;
-                        });
-                        _syncUserProfileFromServer();
-                      } else {
-                        _profileNavigatorKey.currentState?.popUntil((route) => route.isFirst);
-                      }
-                    },
+                    onTap: _switchToProfileTab,
                   ),
 
                   const Spacer(),
 
-                  Divider(color: Colors.white.withValues(alpha: 0.15), height: 1),
-                  GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onTap: () {
-                      if (_currentIndex != 1) {
-                        setState(() => _currentIndex = 1);
-                        _syncUserProfileFromServer();
-                      } else {
-                        _profileNavigatorKey.currentState?.popUntil((route) => route.isFirst);
-                      }
-                    },
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
-                      child: Row(
-                        children: [
-                          CircleAvatar(
-                            radius: 20,
-                            backgroundColor: Colors.teal.shade700.withValues(alpha: 0.7),
-                            backgroundImage: _globalAvatarUrl != null
-                                ? NetworkImage(_globalAvatarUrl!)
-                                : null,
-                            child: _globalAvatarUrl == null
-                                ? const Icon(Icons.person, color: Colors.white, size: 22)
-                                : null,
-                          ),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Text(
-                                  _globalEmail.isNotEmpty ? _globalEmail : _globalNickname,
-                                  style: const TextStyle(
-                                    color: Colors.white,
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.bold,
-                                  ),
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                                const SizedBox(height: 4),
-                                Text(
-                                  _globalRole,
-                                  style: const TextStyle(
-                                    color: Colors.white70,
-                                    fontSize: 11,
-                                  ),
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              ],
+                  Divider(color: Colors.white.withValues(alpha: 0.10), height: 1),
+                  Material(
+                    color: Colors.transparent,
+                    child: InkWell(
+                      onTap: _switchToProfileTab,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+                        child: Row(
+                          children: [
+                            Container(
+                              padding: const EdgeInsets.all(1.5),
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                border: Border.all(color: _kAccentTeal.withValues(alpha: 0.45), width: 1.2),
+                              ),
+                              child: CircleAvatar(
+                                radius: 19,
+                                backgroundColor: _kDarkCardBg,
+                                backgroundImage:
+                                    _globalAvatarUrl != null ? NetworkImage(_globalAvatarUrl!) : null,
+                                child: _globalAvatarUrl == null
+                                    ? const Icon(Icons.person_rounded, color: _kAccentTeal, size: 20)
+                                    : null,
+                              ),
                             ),
-                          ),
-                        ],
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(
+                                    _globalEmail.isNotEmpty ? _globalEmail : _globalNickname,
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.bold,
+                                    ),
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                  const SizedBox(height: 3),
+                                  Text(
+                                    _globalRole,
+                                    style: const TextStyle(
+                                      color: _kAccentTeal,
+                                      fontSize: 10.5,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
                   ),
@@ -434,46 +469,38 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> with Widget
   }) {
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 12),
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: onTap,
-        child: Material(
-          color: isSelected
-              ? Colors.white.withValues(alpha: 0.18)
-              : Colors.transparent,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(12),
-            side: isSelected
-                ? BorderSide(color: Colors.white.withValues(alpha: 0.30), width: 1)
-                : BorderSide.none,
-          ),
-          child: InkWell(
-            borderRadius: BorderRadius.circular(12),
-            onTap: onTap,
-            child: Container(
-              width: double.infinity,
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-              child: Row(
-                mainAxisSize: MainAxisSize.max,
-                children: [
-                  Icon(
-                    icon,
-                    color: isSelected ? Colors.tealAccent : Colors.white70,
-                    size: 22,
-                  ),
-                  const SizedBox(width: 16),
-                  Expanded(
-                    child: Text(
-                      label,
-                      style: TextStyle(
-                        color: isSelected ? Colors.white : Colors.white70,
-                        fontSize: 16,
-                        fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
-                      ),
+      child: Material(
+        color: isSelected ? _kAccentTeal.withValues(alpha: 0.15) : Colors.transparent,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(12),
+          side: isSelected
+              ? BorderSide(color: _kAccentTeal.withValues(alpha: 0.45), width: 1.0)
+              : BorderSide.none,
+        ),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(12),
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
+            child: Row(
+              children: [
+                Icon(
+                  icon,
+                  color: isSelected ? _kAccentTeal : Colors.white70,
+                  size: 21,
+                ),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Text(
+                    label,
+                    style: TextStyle(
+                      color: isSelected ? Colors.white : Colors.white70,
+                      fontSize: 15,
+                      fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
                     ),
                   ),
-                ],
-              ),
+                ),
+              ],
             ),
           ),
         ),
@@ -489,46 +516,38 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> with Widget
   }) {
     return Padding(
       padding: const EdgeInsets.only(left: 28, right: 12),
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: onTap,
-        child: Material(
-          color: isSelected
-              ? Colors.white.withValues(alpha: 0.18)
-              : Colors.transparent,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(10),
-            side: isSelected
-                ? BorderSide(color: Colors.white.withValues(alpha: 0.30), width: 1)
-                : BorderSide.none,
-          ),
-          child: InkWell(
-            borderRadius: BorderRadius.circular(10),
-            onTap: onTap,
-            child: Container(
-              width: double.infinity,
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-              child: Row(
-                mainAxisSize: MainAxisSize.max,
-                children: [
-                  Icon(
-                    icon,
-                    color: isSelected ? Colors.tealAccent : Colors.white70,
-                    size: 18,
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Text(
-                      label,
-                      style: TextStyle(
-                        color: isSelected ? Colors.white : Colors.white70,
-                        fontSize: 14,
-                        fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
-                      ),
+      child: Material(
+        color: isSelected ? _kAccentTeal.withValues(alpha: 0.14) : Colors.transparent,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(10),
+          side: isSelected
+              ? BorderSide(color: _kAccentTeal.withValues(alpha: 0.40), width: 1.0)
+              : BorderSide.none,
+        ),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(10),
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            child: Row(
+              children: [
+                Icon(
+                  icon,
+                  color: isSelected ? _kAccentTeal : Colors.white60,
+                  size: 18,
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Text(
+                    label,
+                    style: TextStyle(
+                      color: isSelected ? Colors.white : Colors.white70,
+                      fontSize: 13.5,
+                      fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
                     ),
                   ),
-                ],
-              ),
+                ),
+              ],
             ),
           ),
         ),
@@ -543,9 +562,9 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> with Widget
         Navigator(
           key: _monitorNavigatorKey,
           observers: [_monitorNavObserver],
-          onGenerateRoute: (settings) {
+          onGenerateRoute: (_) {
             return MaterialPageRoute(
-              builder: (context) => DeviceListScreen(
+              builder: (_) => DeviceListScreen(
                 onSelectedInverterChanged: (deviceDbId, isOnline, customName, sn) {
                   if (mounted) setState(() {});
                 },
@@ -557,15 +576,15 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> with Widget
         Navigator(
           key: _profileNavigatorKey,
           observers: [_profileNavObserver],
-          onGenerateRoute: (settings) {
+          onGenerateRoute: (_) {
             return MaterialPageRoute(
-              builder: (context) => ProfileScreen(
+              builder: (_) => ProfileScreen(
                 nickname: _globalNickname,
                 accountType: _globalRole,
                 userEmail: _globalEmail,
                 avatarUrl: _globalAvatarUrl,
                 onLogout: widget.onLogout,
-                onProfileDataChanged: _syncUserProfileFromServer,
+                onProfileDataChanged: () => _syncUserProfileFromServer(forceBustAvatar: true),
               ),
             );
           },
@@ -579,11 +598,12 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> with Widget
     final bool isMobileWide = context.isMobileWideLayout;
 
     if (_isGlobalProfileLoading) {
-      return const Scaffold(
-        backgroundColor: Colors.white,
-        body: Center(
-          child: CircularProgressIndicator(
-            valueColor: AlwaysStoppedAnimation<Color>(Colors.tealAccent),
+      return const AnnotatedRegion<SystemUiOverlayStyle>(
+        value: SystemUiOverlayStyle.light,
+        child: Scaffold(
+          backgroundColor: _kObsidianBg,
+          body: Center(
+            child: CircularProgressIndicator(color: _kAccentTeal),
           ),
         ),
       );
@@ -593,87 +613,123 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> with Widget
         (_currentIndex == 0 && _isInMonitorSubPage) ||
         (_currentIndex == 1 && _isInProfileSubPage);
 
-    return PopScope(
-      canPop: false,
-      onPopInvokedWithResult: (didPop, result) async {
-        if (didPop) return;
-        if (_currentIndex == 0 && (_monitorNavigatorKey.currentState?.canPop() ?? false)) {
-          _monitorNavigatorKey.currentState?.pop();
-        } else if (_currentIndex == 1 && (_profileNavigatorKey.currentState?.canPop() ?? false)) {
-          _profileNavigatorKey.currentState?.pop();
-        } else if (_currentIndex != 0) {
-          setState(() => _currentIndex = 0);
-        }
-      },
-      child: Scaffold(
-        backgroundColor: Colors.white,
-        body: MediaQuery.removePadding(
-          context: context,
-          removeLeft: isMobileWide,
-          child: ValueListenableBuilder<WeatherCondition?>(
-            valueListenable: GlobalDeviceState.activeWeatherNotifier,
-            builder: (context, activeWeather, _) {
-              // 在逆變器監控頁內採用該設備即時天氣；退回設備列表或「我的」分頁則採用晴天日夜底圖
-              final WeatherCondition effectiveBgCondition =
-                  (_currentIndex == 0 && _isInMonitorSubPage && activeWeather != null)
-                      ? activeWeather
-                      : WeatherCondition.sunny;
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: SystemUiOverlayStyle.light,
+      child: PopScope(
+        canPop: false,
+        onPopInvokedWithResult: (didPop, result) {
+          if (didPop) return;
+          if (_currentIndex == 0 && (_monitorNavigatorKey.currentState?.canPop() ?? false)) {
+            _monitorNavigatorKey.currentState?.pop();
+          } else if (_currentIndex == 1 && (_profileNavigatorKey.currentState?.canPop() ?? false)) {
+            _profileNavigatorKey.currentState?.pop();
+          } else if (_currentIndex != 0) {
+            setState(() => _currentIndex = 0);
+          }
+        },
+        child: Scaffold(
+          backgroundColor: _kObsidianBg,
+          body: MediaQuery.removePadding(
+            context: context,
+            removeLeft: isMobileWide,
+            child: ValueListenableBuilder<WeatherCondition?>(
+              valueListenable: GlobalDeviceState.activeWeatherNotifier,
+              builder: (context, activeWeather, _) {
+                final bool showLiveWeatherBackdrop =
+                    isMobileWide && _currentIndex == 0 && _isInMonitorSubPage;
+                final WeatherCondition effectiveBgCondition =
+                    activeWeather ?? WeatherCondition.sunny;
 
-              return Stack(
-                children: [
-                  if (isMobileWide)
-                    Positioned.fill(
-                      child: RepaintBoundary(
-                        child: AnimatedSwitcher(
-                          duration: const Duration(milliseconds: 400),
-                          child: RealisticWeatherBg(
-                            key: ValueKey('wide_bg_${_currentHour}_$effectiveBgCondition'),
-                            condition: effectiveBgCondition,
-                            child: const SizedBox.shrink(),
+                return Stack(
+                  children: [
+                    // 僅在手機寬版進入逆變器監控頁時渲染底層天氣，讓左側毛玻璃透出真實天空色調
+                    if (showLiveWeatherBackdrop)
+                      Positioned.fill(
+                        child: RepaintBoundary(
+                          child: AnimatedSwitcher(
+                            duration: const Duration(milliseconds: 400),
+                            child: RealisticWeatherBg(
+                              key: ValueKey('wide_bg_${_currentHour}_$effectiveBgCondition'),
+                              condition: effectiveBgCondition,
+                              child: const SizedBox.shrink(),
+                            ),
                           ),
                         ),
                       ),
+
+                    Positioned.fill(
+                      left: isMobileWide ? _sidebarWidth : 0.0,
+                      child: _buildSharedBodyContent(),
                     ),
 
-                  Positioned.fill(
-                    left: isMobileWide ? _sidebarWidth : 0.0,
-                    child: _buildSharedBodyContent(),
-                  ),
-
-                  if (isMobileWide)
-                    Positioned(
-                      top: 0,
-                      bottom: 0,
-                      left: 0,
-                      child: _buildMobileWideSidebar(
-                        _currentIndex == 0 ? activeWeather : null,
+                    if (isMobileWide)
+                      Positioned(
+                        top: 0,
+                        bottom: 0,
+                        left: 0,
+                        child: _buildMobileWideSidebar(
+                          _currentIndex == 0 ? activeWeather : null,
+                        ),
                       ),
-                    ),
-                ],
-              );
-            },
+                  ],
+                );
+              },
+            ),
           ),
+          // 🎯 對齊 InnerDashboardNavigation 的曜石黑跨平台智慧底部導覽列
+          bottomNavigationBar: shouldHideBottomNav
+              ? null
+              : Builder(
+                  builder: (context) {
+                    final double sysBottomInset = MediaQuery.viewPaddingOf(context).bottom;
+                    return Container(
+                      padding: EdgeInsets.only(bottom: sysBottomInset),
+                      decoration: BoxDecoration(
+                        color: _kNavBarDarkBg,
+                        border: Border(
+                          top: BorderSide(color: Colors.white.withValues(alpha: 0.08), width: 0.8),
+                        ),
+                      ),
+                      child: MediaQuery.removePadding(
+                        context: context,
+                        removeBottom: true,
+                        child: SizedBox(
+                          height: 58.0,
+                          child: BottomNavigationBar(
+                            type: BottomNavigationBarType.fixed,
+                            backgroundColor: Colors.transparent,
+                            elevation: 0,
+                            selectedItemColor: _kAccentTeal,
+                            unselectedItemColor: Colors.white54,
+                            selectedLabelStyle: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12),
+                            unselectedLabelStyle: const TextStyle(fontWeight: FontWeight.w500, fontSize: 12),
+                            iconSize: 21,
+                            currentIndex: _currentIndex,
+                            onTap: (index) {
+                              setState(() => _currentIndex = index);
+                              if (index == 1) {
+                                _syncUserProfileFromServer();
+                              }
+                            },
+                            items: const [
+                              BottomNavigationBarItem(
+                                icon: Icon(Icons.grid_view_outlined),
+                                activeIcon: Icon(Icons.grid_view_rounded),
+                                label: '監控',
+                              ),
+                              BottomNavigationBarItem(
+                                icon: Icon(Icons.person_outline_rounded),
+                                activeIcon: Icon(Icons.person_rounded),
+                                label: '我的',
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    );
+                  },
+                ),
         ),
-        bottomNavigationBar: shouldHideBottomNav
-            ? null
-            : BottomNavigationBar(
-                backgroundColor: Colors.white,
-                selectedItemColor: Colors.teal,
-                unselectedItemColor: Colors.black38,
-                currentIndex: _currentIndex,
-                onTap: (index) {
-                  setState(() {
-                    _currentIndex = index;
-                  });
-                  if (index == 1) {
-                    _syncUserProfileFromServer();
-                  }
-                },
-                items: const [
-                  BottomNavigationBarItem(icon: Icon(Icons.grid_view_rounded), label: '監控'),
-                  BottomNavigationBarItem(icon: Icon(Icons.person_pin_rounded), label: '我的'),
-                ],
-              ),
       ),
     );
   }
