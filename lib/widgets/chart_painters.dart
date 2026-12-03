@@ -1,58 +1,145 @@
 import 'dart:ui';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/foundation.dart'; 
 import 'package:path_drawing/path_drawing.dart';
 import 'package:vector_math/vector_math_64.dart' as vector_math;
 import '../models/energy_path_config.dart';
+
+double _toDouble(dynamic val) => double.tryParse((val ?? 0).toString()) ?? 0.0;
+
+void _paintCanvasText(Canvas canvas, String text, Offset offset, Color color, double fontSize) {
+  final TextPainter tp = TextPainter(
+    text: TextSpan(
+      text: text,
+      style: TextStyle(color: color, fontSize: fontSize, fontWeight: FontWeight.bold),
+    ),
+    textDirection: TextDirection.ltr,
+  )..layout();
+  tp.paint(canvas, offset);
+}
+
+void _drawTooltipCard(
+  Canvas canvas,
+  Rect rect, {
+  bool isDark = false,
+  double bgAlpha = 0.92,
+}) {
+  final RRect rrect = RRect.fromRectAndRadius(rect, const Radius.circular(10));
+  canvas.drawRRect(
+    rrect,
+    Paint()
+      ..color = isDark
+          ? const Color(0xFF0F172A).withValues(alpha: 0.94)
+          : Colors.white.withValues(alpha: bgAlpha),
+  );
+  canvas.drawRRect(
+    rrect,
+    Paint()
+      ..color = isDark
+          ? Colors.white.withValues(alpha: 0.18)
+          : Colors.grey.withValues(alpha: 0.25)
+      ..strokeWidth = 1.0
+      ..style = PaintingStyle.stroke,
+  );
+}
 
 class EnergyFlowPainter extends CustomPainter {
   final double progress;
   final int dcAcPowerDirection;
   final int linePowerDirection;
   final int batteryPowerDirection;
+  final int loadPowerDummy;
   final double loadPower;
+  final bool isDarkEnv;
+
+  static const double offsetAdjustX = 0.0;
+  static const double offsetAdjustY = 0.0;
+
+  static const String _svgPvToInv = "M1278 385L1174.5 419.5L772.5 308L680 400V608";
+  static const String _svgGridToInv = "M632 676.5L244 541.5";
+  static const String _svgInvToLoad = "M730 738.5L864 785";
+  static const String _svgInvToBat = "M632 738.5L593.5 725V828.5L610.5 834.5";
+
+  static final Map<String, Path> _cachedBasePaths = {
+    _svgPvToInv: parseSvgPathData(_svgPvToInv),
+    _svgGridToInv: parseSvgPathData(_svgGridToInv),
+    _svgInvToLoad: parseSvgPathData(_svgInvToLoad),
+    _svgInvToBat: parseSvgPathData(_svgInvToBat),
+  };
+
+  static const List<List<double>> _leaderLines = [
+    [223.0, 238.0, 223.0, 70.0],     // 電網
+    [1855.0, 225.0, 1855.0, 70.0],   // 太陽能
+    [675.0, 995.0, 675.0, 1195.0],   // 電池
+    [1720.0, 920.0, 1720.0, 1195.0], // 負載
+  ];
+
+  static const List<double> _cometStepAlphas = [0.05, 0.07, 0.09, 0.12, 0.16, 0.20, 0.25, 0.34];
 
   EnergyFlowPainter({
     required this.progress,
     this.dcAcPowerDirection = 1,
     this.linePowerDirection = 1,
     this.batteryPowerDirection = 1,
+    this.loadPowerDummy = 0,
     this.loadPower = 0.0,
+    this.isDarkEnv = false,
   });
 
   @override
   void paint(Canvas canvas, Size size) {
-    const String pathPvToInverter = "M576 422V300L676 257";
-    const String pathInverterToLoad = "M642 549L832 626.5V763.5";
-    const String pathGridToInverter = "M518.5 499L224 377.5";
-    const String pathInverterToBat = "M516 588L467.5 568.5V702L489.5 711";
+    const double designWidth = 2648.0;
+    const double designHeight = 1353.0;
+    final double scaleX = size.width / designWidth;
+    final double scaleY = size.height / designHeight;
 
-    final Color darkLineColor = const Color(0xFF334155).withValues(alpha: 0.65);
+    final double pathScale = size.width / 390.0;
+    final double strokeScale = pathScale <= 1.0
+        ? pathScale.clamp(0.85, 1.0)
+        : (1.0 + (pathScale - 1.0) * 0.25).clamp(1.0, 1.15);
+
+    final Color leaderColor = Colors.white.withValues(alpha: isDarkEnv ? 0.45 : 0.75);
+    final Paint leaderPaint = Paint()
+      ..color = leaderColor
+      ..strokeWidth = 1.2 * strokeScale
+      ..strokeCap = StrokeCap.round;
+    final Paint dotPaint = Paint()..color = leaderColor;
+
+    for (final line in _leaderLines) {
+      final Offset pDevice = Offset(line[0] * scaleX, line[1] * scaleY);
+      final Offset pCard = Offset(line[2] * scaleX, line[3] * scaleY);
+      canvas.drawLine(pDevice, pCard, leaderPaint);
+      canvas.drawCircle(pDevice, 2.4 * strokeScale, dotPaint);
+    }
+
+    final Color darkLineColor = isDarkEnv
+        ? const Color(0xFF94A3B8).withValues(alpha: 0.40)
+        : const Color(0xFF334155).withValues(alpha: 0.65);
 
     final List<EnergyPathConfig> pathConfigs = [
       EnergyPathConfig(
-        svgPath: pathPvToInverter,
+        svgPath: _svgPvToInv,
         baseLineColor: darkLineColor,
         particleColor: const Color(0xFFF59E0B),
-        isReverse: true,
+        isReverse: false,
         isActive: dcAcPowerDirection != 0,
       ),
       EnergyPathConfig(
-        svgPath: pathGridToInverter,
+        svgPath: _svgGridToInv,
         baseLineColor: darkLineColor,
         particleColor: const Color(0xFF38BDF8),
         isReverse: linePowerDirection == 1,
         isActive: linePowerDirection != 0,
       ),
       EnergyPathConfig(
-        svgPath: pathInverterToLoad,
+        svgPath: _svgInvToLoad,
         baseLineColor: darkLineColor,
         particleColor: const Color(0xFF2DD4BF),
         isReverse: false,
         isActive: loadPower > 0.01,
       ),
       EnergyPathConfig(
-        svgPath: pathInverterToBat,
+        svgPath: _svgInvToBat,
         baseLineColor: darkLineColor,
         particleColor: const Color(0xFF10B981),
         isReverse: batteryPowerDirection == 2,
@@ -60,146 +147,157 @@ class EnergyFlowPainter extends CustomPainter {
       ),
     ];
 
-    const double designWidth = 2063.0;
-    const double designHeight = 1344.0;
-    final double scaleX = size.width / designWidth;
-    final double scaleY = size.height / designHeight;
-
-    // 🎯 以「手機窄版」標準寬度 (390px) 為 1.0 倍基準，讓手機寬版與窄版的管線粗細、光束覆蓋率及光球大小 100% 等比例一致
-    // 1. 光束長度比例：維持與畫布等比放大，確保動畫流動速度與全管線發光感 100% 不變！
-    final double pathScale = size.width / 390.0;
-
-    // 🎯 2. 管線粗細比例（關鍵修改）：
-    // 當畫布在「手機寬版」變大 (pathScale > 1.0) 時，抑制線條變粗的幅度！
-    // 預設係數 0.25 代表寬版只比窄版微增一點點（上限鎖在 1.15 倍）；
-    // 💡 如果你想讓寬版管線更細（跟窄版完全一樣 3.0px 甚至更細），直接把下方 1.0 + ... 改成固定 1.0 或 0.90 即可！
-    final double strokeScale = pathScale <= 1.0
-        ? pathScale.clamp(0.85, 1.0)
-        : (1.0 + (pathScale - 1.0) * 0.25).clamp(1.0, 1.15);
-
-    final Matrix4 scaleMatrix = Matrix4.identity()
+    final Matrix4 transformMatrix = Matrix4.identity()
+      ..translateByVector3(vector_math.Vector3(offsetAdjustX * scaleX, offsetAdjustY * scaleY, 0.0))
       ..scaleByVector3(vector_math.Vector3(scaleX, scaleY, 1.0));
 
-    for (var config in pathConfigs) {
-      Path originalPath = parseSvgPathData(config.svgPath);
-      Path finalPath = originalPath.transform(scaleMatrix.storage);
-      final Path shadowPath = finalPath.shift(Offset(5.5 * strokeScale, 2.0 * strokeScale));
+    for (final config in pathConfigs) {
+      final Path originalPath = _cachedBasePaths[config.svgPath] ?? parseSvgPathData(config.svgPath);
+      final Path finalPath = originalPath.transform(transformMatrix.storage);
+      final Path shadowPath = finalPath.shift(Offset(3.5 * strokeScale, 2.0 * strokeScale));
 
       if (!kIsWeb) {
-        final shadowPaint = Paint()
-          ..color = Colors.black.withValues(alpha: 0.35)
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 3.0 * strokeScale
-          ..strokeCap = StrokeCap.round
-          ..maskFilter = MaskFilter.blur(BlurStyle.normal, 4.0 * strokeScale);
-        canvas.drawPath(shadowPath, shadowPaint);
-      } else {
-        for (double w = 7.0; w >= 3.0; w -= 2.0) {
-          final webShadow = Paint()
-            ..color = Colors.black.withValues(alpha: 0.08)
+        canvas.drawPath(
+          shadowPath,
+          Paint()
+            ..color = Colors.black.withValues(alpha: 0.28)
             ..style = PaintingStyle.stroke
-            ..strokeWidth = w * strokeScale
-            ..strokeCap = StrokeCap.round;
-          canvas.drawPath(shadowPath, webShadow);
+            ..strokeWidth = 2.8 * strokeScale
+            ..strokeCap = StrokeCap.round
+            ..strokeJoin = StrokeJoin.round
+            ..maskFilter = MaskFilter.blur(BlurStyle.normal, 3.0 * strokeScale),
+        );
+      } else {
+        for (double w = 6.0; w >= 2.5; w -= 1.75) {
+          canvas.drawPath(
+            shadowPath,
+            Paint()
+              ..color = Colors.black.withValues(alpha: 0.07)
+              ..style = PaintingStyle.stroke
+              ..strokeWidth = w * strokeScale
+              ..strokeCap = StrokeCap.round
+              ..strokeJoin = StrokeJoin.round,
+          );
         }
       }
 
-      final baseLinePaint = Paint()
-        ..color = config.baseLineColor
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 3.0 * strokeScale
-        ..strokeCap = StrokeCap.round;
+      if (config.isActive) {
+        final Paint activeGlowPaint = Paint()
+          ..color = config.particleColor.withValues(alpha: kIsWeb ? 0.16 : 0.22)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = (kIsWeb ? 5.0 : 4.6) * strokeScale
+          ..strokeCap = StrokeCap.round
+          ..strokeJoin = StrokeJoin.round;
+        if (!kIsWeb) {
+          activeGlowPaint.maskFilter = MaskFilter.blur(BlurStyle.normal, 2.5 * strokeScale);
+        }
+        canvas.drawPath(finalPath, activeGlowPaint);
+      }
 
-      canvas.drawPath(finalPath, baseLinePaint);
+      canvas.drawPath(
+        finalPath,
+        Paint()
+          ..color = config.isActive
+              ? Color.lerp(config.baseLineColor, config.particleColor, 0.52)!
+              : config.baseLineColor
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2.6 * strokeScale
+          ..strokeCap = StrokeCap.round
+          ..strokeJoin = StrokeJoin.round,
+      );
 
       if (!config.isActive) continue;
 
-      PathMetrics pathMetrics = finalPath.computeMetrics();
-      for (PathMetric pathMetric in pathMetrics) {
-        double totalLength = pathMetric.length;
-        if (totalLength <= 0) continue;
+      for (final PathMetric pathMetric in finalPath.computeMetrics()) {
+        final double totalLength = pathMetric.length;
+        if (totalLength <= 1.0) continue;
 
-        // 🎯 光束長度隨畫布寬度等比例放大，確保在寬版下同樣保持手機窄版的全管線發光流動感
-        final double beamLength = 85.0 * pathScale;
-        double curP = config.isReverse ? (1.0 - progress) : progress;
-        double headDist = (curP * totalLength) % totalLength;
+        final double beamLength = (totalLength * 0.55).clamp(14.0 * strokeScale, 80.0 * pathScale);
+        final double travelDist = progress * (totalLength + beamLength);
+        final double headOffset = config.isReverse ? (totalLength - travelDist) : travelDist;
 
-        double normalizedPos = headDist / totalLength;
-        double fadeAlpha = 1.0;
-        const double fadeZone = 0.10;
-
-        if (normalizedPos < fadeZone) {
-          fadeAlpha = normalizedPos / fadeZone;
-        } else if (normalizedPos > 1.0 - fadeZone) {
-          fadeAlpha = (1.0 - normalizedPos) / fadeZone;
+        if (!kIsWeb) {
+          final double glowStart = (config.isReverse ? headOffset : headOffset - beamLength).clamp(0.0, totalLength);
+          final double glowEnd = (config.isReverse ? headOffset + beamLength : headOffset).clamp(0.0, totalLength);
+          if (glowEnd - glowStart > 0.5) {
+            canvas.drawPath(
+              pathMetric.extractPath(glowStart, glowEnd),
+              Paint()
+                ..color = config.particleColor.withValues(alpha: 0.38)
+                ..style = PaintingStyle.stroke
+                ..strokeWidth = 4.2 * strokeScale
+                ..strokeCap = StrokeCap.round
+                ..strokeJoin = StrokeJoin.round
+                ..maskFilter = MaskFilter.blur(BlurStyle.normal, 2.8 * strokeScale),
+            );
+          }
         }
 
-        double startDist = headDist - beamLength;
-        if (startDist >= 0) {
-          Path segment = pathMetric.extractPath(startDist, headDist);
-          _drawGlowBeam(canvas, segment, config.particleColor, fadeAlpha, strokeScale);
-        } else {
-          Path headSegment = pathMetric.extractPath(0, headDist);
-          Path tailSegment = pathMetric.extractPath(totalLength + startDist, totalLength);
-          _drawGlowBeam(canvas, headSegment, config.particleColor, fadeAlpha, strokeScale);
-          _drawGlowBeam(canvas, tailSegment, config.particleColor, fadeAlpha, strokeScale);
+        final int cometSteps = _cometStepAlphas.length;
+        for (int i = 0; i < cometSteps; i++) {
+          final double frac = i / cometSteps;
+          final double segStart = (!config.isReverse
+                  ? headOffset - beamLength * (1.0 - frac)
+                  : headOffset)
+              .clamp(0.0, totalLength);
+          final double segEnd = (!config.isReverse
+                  ? headOffset
+                  : headOffset + beamLength * (1.0 - frac))
+              .clamp(0.0, totalLength);
+
+          if (segEnd - segStart <= 0.3) continue;
+
+          final double widthFactor = 1.5 + (1.4 * (i / (cometSteps - 1)));
+          canvas.drawPath(
+            pathMetric.extractPath(segStart, segEnd),
+            Paint()
+              ..color = Color.lerp(config.particleColor, Colors.white, i == cometSteps - 1 ? 0.35 : 0.0)!
+                  .withValues(alpha: _cometStepAlphas[i])
+              ..style = PaintingStyle.stroke
+              ..strokeWidth = widthFactor * strokeScale
+              ..strokeCap = StrokeCap.round
+              ..strokeJoin = StrokeJoin.round,
+          );
         }
 
-        Tangent? headTangent = pathMetric.getTangentForOffset(headDist);
-        if (headTangent != null) {
-          Offset headPos = headTangent.position;
-
-          if (!kIsWeb) {
-            Paint headGlow = Paint()
-              ..color = config.particleColor.withValues(alpha: 0.85 * fadeAlpha)
-              ..maskFilter = MaskFilter.blur(BlurStyle.normal, 5.0 * strokeScale);
-            canvas.drawCircle(headPos, 6.0 * strokeScale, headGlow);
-          } else {
-            // 網頁環境下以多層同心柔光模擬高斯模糊，避免出現生硬實心圓點
-            for (final layer in const [
-              [7.5, 0.14],
-              [5.4, 0.26],
-              [3.6, 0.45],
-            ]) {
-              canvas.drawCircle(
-                headPos,
-                layer[0] * strokeScale,
-                Paint()..color = config.particleColor.withValues(alpha: layer[1] * fadeAlpha),
-              );
-            }
+        if (headOffset > 0.0 && headOffset < totalLength) {
+          final double edgeZone = (totalLength * 0.14).clamp(2.5, 16.0);
+          double headFade = 1.0;
+          if (headOffset < edgeZone) {
+            headFade = (headOffset / edgeZone).clamp(0.0, 1.0);
+          } else if (headOffset > totalLength - edgeZone) {
+            headFade = ((totalLength - headOffset) / edgeZone).clamp(0.0, 1.0);
           }
 
-          Paint headCore = Paint()..color = Colors.white.withValues(alpha: fadeAlpha);
-          canvas.drawCircle(headPos, 2.2 * strokeScale, headCore);
+          final Tangent? headTangent = pathMetric.getTangentForOffset(headOffset);
+          if (headTangent != null) {
+            final Offset headPos = headTangent.position;
+            if (!kIsWeb) {
+              canvas.drawCircle(
+                headPos,
+                5.0 * strokeScale,
+                Paint()
+                  ..color = config.particleColor.withValues(alpha: 0.85 * headFade)
+                  ..maskFilter = MaskFilter.blur(BlurStyle.normal, 4.5 * strokeScale),
+              );
+            } else {
+              for (final layer in const [[6.5, 0.15], [4.5, 0.28], [3.0, 0.48]]) {
+                canvas.drawCircle(
+                  headPos,
+                  layer[0] * strokeScale,
+                  Paint()..color = config.particleColor.withValues(alpha: layer[1] * headFade),
+                );
+              }
+            }
+            canvas.drawCircle(
+              headPos,
+              2.0 * strokeScale,
+              Paint()..color = Colors.white.withValues(alpha: headFade),
+            );
+          }
         }
       }
     }
-  }
-
-  void _drawGlowBeam(Canvas canvas, Path path, Color color, double fadeAlpha, double strokeScale) {
-    if (!kIsWeb) {
-      Paint blurGlowPaint = Paint()
-        ..color = color.withValues(alpha: 0.45 * fadeAlpha)
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 3.2 * strokeScale
-        ..strokeCap = StrokeCap.round;
-      canvas.drawPath(path, blurGlowPaint);
-    } else {
-      Paint webOuterGlow = Paint()
-        ..color = color.withValues(alpha: 0.25 * fadeAlpha)
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 5.2 * strokeScale
-        ..strokeCap = StrokeCap.round;
-      canvas.drawPath(path, webOuterGlow);
-    }
-
-    Paint coreBeamPaint = Paint()
-      ..color = color.withValues(alpha: 1.0 * fadeAlpha)
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 3.0 * strokeScale
-      ..strokeCap = StrokeCap.round;
-
-    canvas.drawPath(path, coreBeamPaint);
   }
 
   @override
@@ -208,7 +306,8 @@ class EnergyFlowPainter extends CustomPainter {
       oldDelegate.dcAcPowerDirection != dcAcPowerDirection ||
       oldDelegate.linePowerDirection != linePowerDirection ||
       oldDelegate.batteryPowerDirection != batteryPowerDirection ||
-      oldDelegate.loadPower != loadPower;
+      oldDelegate.loadPower != loadPower ||
+      oldDelegate.isDarkEnv != isDarkEnv;
 }
 
 class DualAxisPowerChartPainter extends CustomPainter {
@@ -217,9 +316,9 @@ class DualAxisPowerChartPainter extends CustomPainter {
   final String chartMode;
   final Offset? touchPosition;
   final double? maxY;
-  
-  final String tariffMode;      
-  final DateTime selectedDate;  
+  final String tariffMode;
+  final DateTime selectedDate;
+  final bool isDarkTheme;
 
   DualAxisPowerChartPainter({
     required this.historyTest,
@@ -229,580 +328,569 @@ class DualAxisPowerChartPainter extends CustomPainter {
     this.maxY,
     required this.tariffMode,
     required this.selectedDate,
+    this.isDarkTheme = false,
   });
 
   double _calcX(String rawTime, double leftMargin, double chartWidth) {
     if (rawTime.length < 19) return leftMargin;
-    int hour = int.tryParse(rawTime.substring(11, 13)) ?? 0;
-    int minute = int.tryParse(rawTime.substring(14, 16)) ?? 0;
-    int second = int.tryParse(rawTime.substring(17, 19)) ?? 0;
-    double fraction = (hour * 3600 + minute * 60 + second) / 86400.0;
-    return leftMargin + chartWidth * fraction;
+    final int hour = int.tryParse(rawTime.substring(11, 13)) ?? 0;
+    final int minute = int.tryParse(rawTime.substring(14, 16)) ?? 0;
+    final int second = int.tryParse(rawTime.substring(17, 19)) ?? 0;
+    return leftMargin + chartWidth * ((hour * 3600 + minute * 60 + second) / 86400.0);
   }
 
   Color _getTouBackgroundColor(int hour) {
     if (tariffMode == '一般累進表燈(住商)') return Colors.transparent;
 
-    final int month = selectedDate.month;
-    final int weekday = selectedDate.weekday; 
-    final bool isSummer = (month >= 6 && month <= 9);
+    final bool isSummer = selectedDate.month >= 6 && selectedDate.month <= 9;
+    final int wd = selectedDate.weekday;
+    final bool isWeekday = wd <= 5;
+    final bool isNonSummerActive = (hour >= 6 && hour < 11) || hour >= 14;
 
-    final Color peakColor = Colors.redAccent.withValues(alpha: 0.08);
-    final Color midPeakColor = Colors.orangeAccent.withValues(alpha: 0.08);
-    final Color offPeakColor = Colors.teal.withValues(alpha: 0.08);
+    final double alpha = isDarkTheme ? 0.11 : 0.08;
+    final Color peak = const Color(0xFFF87171).withValues(alpha: alpha);
+    final Color midPeak = const Color(0xFFFBBF24).withValues(alpha: alpha);
+    final Color offPeak = const Color(0xFF2DD4BF).withValues(alpha: isDarkTheme ? 0.07 : 0.08);
 
-    if (tariffMode == '簡易型(二段式)') {
-      if (isSummer) {
-        if (weekday <= 5 && hour >= 9) return peakColor;
-        return offPeakColor;
-      } else {
-        if (weekday <= 5 && ((hour >= 6 && hour < 11) || (hour >= 14))) return peakColor;
-        return offPeakColor;
-      }
-    } else if (tariffMode == '簡易型(三段式)') {
-      if (isSummer) {
-        if (weekday <= 5) {
-          if (hour >= 16) return peakColor;
-          if (hour >= 9) return midPeakColor;
-          return offPeakColor;
+    switch (tariffMode) {
+      case '簡易型(二段式)':
+        if (isSummer) return (isWeekday && hour >= 9) ? peak : offPeak;
+        return (isWeekday && isNonSummerActive) ? peak : offPeak;
+      case '簡易型(三段式)':
+        if (isSummer) {
+          if (!isWeekday) return offPeak;
+          if (hour >= 16) return peak;
+          return hour >= 9 ? midPeak : offPeak;
         }
-        return offPeakColor;
-      } else {
-        if (weekday <= 5 && ((hour >= 6 && hour < 11) || (hour >= 14))) return midPeakColor;
-        return offPeakColor;
-      }
-    } else if (tariffMode == '標準型(二段式)') {
-      if (isSummer) {
-        if (weekday <= 5 && hour >= 9) return peakColor;
-        if (weekday == 6 && hour >= 9) return midPeakColor;
-        return offPeakColor;
-      } else {
-        if (weekday <= 5 && ((hour >= 6 && hour < 11) || (hour >= 14))) return peakColor;
-        if (weekday == 6 && ((hour >= 6 && hour < 11) || (hour >= 14))) return midPeakColor;
-        return offPeakColor;
-      }
-    } else if (tariffMode == '標準型(三段式)') {
-      if (isSummer) {
-        if (weekday <= 5) {
-          if (hour >= 16) return peakColor;
-          if (hour >= 9) return midPeakColor;
-          return offPeakColor;
+        return (isWeekday && isNonSummerActive) ? midPeak : offPeak;
+      case '標準型(二段式)':
+        if (isSummer) {
+          if (isWeekday && hour >= 9) return peak;
+          return (wd == 6 && hour >= 9) ? midPeak : offPeak;
         }
-        if (weekday == 6 && hour >= 9) return midPeakColor;
-        return offPeakColor;
-      } else {
-        if (weekday <= 5 && ((hour >= 6 && hour < 11) || (hour >= 14))) return midPeakColor;
-        if (weekday == 6 && ((hour >= 6 && hour < 11) || (hour >= 14))) return midPeakColor;
-        return offPeakColor;
-      }
+        if (isWeekday && isNonSummerActive) return peak;
+        return (wd == 6 && isNonSummerActive) ? midPeak : offPeak;
+      case '標準型(三段式)':
+        if (isSummer) {
+          if (isWeekday) {
+            if (hour >= 16) return peak;
+            return hour >= 9 ? midPeak : offPeak;
+          }
+          return (wd == 6 && hour >= 9) ? midPeak : offPeak;
+        }
+        return ((isWeekday || wd == 6) && isNonSummerActive) ? midPeak : offPeak;
+      default:
+        return Colors.transparent;
     }
-    return Colors.transparent;
   }
 
   @override
   void paint(Canvas canvas, Size size) {
-    final double leftMargin = 30.0;
-    final double rightMargin = 20.0;
-    final double topMargin = 20.0;
-    final double bottomMargin = 30.0;
+    const double leftMargin = 30.0;
+    const double rightMargin = 20.0;
+    const double topMargin = 20.0;
+    const double bottomMargin = 30.0;
 
     final double chartWidth = size.width - leftMargin - rightMargin;
     final double chartHeight = size.height - topMargin - bottomMargin;
     final double midY = topMargin + (chartHeight / 2.0);
+    final double bottomY = topMargin + chartHeight;
 
-    double computedMaxKw = maxY ?? 12.0; 
+    final Color axisLabelColor = isDarkTheme ? Colors.white54 : Colors.black38;
+    final Color tempLineColor = isDarkTheme ? const Color(0xFF94A3B8) : const Color(0xFF424242);
+    final Color batCapColor = isDarkTheme ? const Color(0xFF2DD4BF) : const Color(0xFF0D9488);
+    final Color batCurColor = isDarkTheme ? const Color(0xFFA78BFA) : const Color(0xFF7C3AED);
+    final Color gridV1Color = isDarkTheme ? const Color(0xFF94A3B8) : const Color(0xFF9E9E9E);
+    final Color gridV2Color = isDarkTheme ? const Color(0xFFE2E8F0) : const Color(0xFFE0E0E0);
+    final Color powerBlueColor = isDarkTheme ? const Color(0xFF60A5FA) : const Color(0xFF2563EB);
+
+    double computedMaxKw = maxY ?? 12.0;
     double computedMaxTemp = 40.0;
     double computedMinTemp = 0.0;
-    
+
     if (chartMode == 'overview') {
       double maxW = 0.0;
-      double maxTemp = -100.0; 
-      double minTemp = 100.0;  
+      double maxTemp = -100.0;
+      double minTemp = 100.0;
 
-      for (var item in historyInvPs) {
-        double load = (double.tryParse((item['ac_out_total_active_power'] ?? 0).toString()) ?? 0.0).abs();
-        double s1 = (double.tryParse((item['solar1_input_power'] ?? 0).toString()) ?? 0.0).abs();
-        double s2 = (double.tryParse((item['solar2_input_power'] ?? 0).toString()) ?? 0.0).abs();
-        double acIn = (double.tryParse((item['ac_in_total_active_power'] ?? 0).toString()) ?? 0.0).abs();
-        
+      for (final item in historyInvPs) {
+        final double load = _toDouble(item['ac_out_total_active_power']).abs();
+        final double solar = (_toDouble(item['solar1_input_power']) + _toDouble(item['solar2_input_power'])).abs();
+        final double acIn = _toDouble(item['ac_in_total_active_power']).abs();
         if (load > maxW) maxW = load;
-        if ((s1 + s2) > maxW) maxW = (s1 + s2);
+        if (solar > maxW) maxW = solar;
         if (acIn > maxW) maxW = acIn;
       }
-      for (var item in historyTest) {
-        double batV = (double.tryParse((item['battery_voltage'] ?? 0).toString()) ?? 0.0).abs();
-        double batI = (double.tryParse((item['battery_current'] ?? 0).toString()) ?? 0.0).abs();
-        if ((batV * batI) > maxW) maxW = batV * batI;
+      for (final item in historyTest) {
+        final double batW = (_toDouble(item['battery_voltage']) * _toDouble(item['battery_current'])).abs();
+        if (batW > maxW) maxW = batW;
 
-        double temp = double.tryParse((item['inner_temp'] ?? 0).toString()) ?? 0.0;
+        final double temp = _toDouble(item['inner_temp']);
         if (temp > maxTemp) maxTemp = temp;
         if (temp < minTemp) minTemp = temp;
       }
-      
-      double maxKwVal = maxW / 1000.0;
-      
-      // 🎯 動態邊界邏輯：
-      // 如果最大值很小 (低於 1kW)，就以 0.5kW 為一個級距來抓取上限，避免圖表太空曠
-      // 如果最大值超過 1kW，則直接無條件進位到下一個整數 kW (例如 2.4kW -> 3.0kW)
+
+      final double maxKwVal = maxW / 1000.0;
       if (maxKwVal <= 0.0) {
-        computedMaxKw = 1.0; // 預設最小邊界
+        computedMaxKw = 1.0;
       } else if (maxKwVal < 1.0) {
-        computedMaxKw = (maxKwVal * 2).ceil() / 2.0; 
+        computedMaxKw = (maxKwVal * 2).ceil() / 2.0;
       } else {
-        computedMaxKw = maxKwVal.ceilToDouble(); 
+        computedMaxKw = maxKwVal.ceilToDouble();
       }
 
       if (maxTemp != -100.0 && minTemp != 100.0) {
         computedMaxTemp = ((maxTemp / 10.0).ceil() * 10.0).clamp(-30.0, 100.0);
         computedMinTemp = ((minTemp / 10.0).floor() * 10.0).clamp(-30.0, 100.0);
-        
         if (computedMaxTemp == computedMinTemp) {
           computedMaxTemp = (computedMaxTemp + 10.0).clamp(-30.0, 100.0);
           computedMinTemp = (computedMinTemp - 10.0).clamp(-30.0, 100.0);
         }
       }
-
     } else if (chartMode == 'home' || chartMode == 'grid') {
+      final String powerKey = chartMode == 'home' ? 'ac_out_total_active_power' : 'ac_in_total_active_power';
       double maxW = 0.0;
-      for (var item in historyInvPs) {
-        double power = (double.tryParse((item[chartMode == 'home' ? 'ac_out_total_active_power' : 'ac_in_total_active_power'] ?? 0).toString()) ?? 0.0).abs();
-        if (power > maxW) maxW = power;
+      for (final item in historyInvPs) {
+        final double p = _toDouble(item[powerKey]).abs();
+        if (p > maxW) maxW = p;
       }
-      double maxKwVal = maxW / 1000.0;
+      final double maxKwVal = maxW / 1000.0;
       computedMaxKw = maxKwVal <= 0 ? 15.0 : (maxKwVal.ceilToDouble() + 2.0).clamp(0.0, 15.0);
     }
 
     if (tariffMode != '一般累進表燈(住商)') {
+      final Paint bgPaint = Paint();
       for (int h = 0; h < 24; h++) {
-        Color bgColor = _getTouBackgroundColor(h);
+        final Color bgColor = _getTouBackgroundColor(h);
         if (bgColor != Colors.transparent) {
-          double startX = leftMargin + chartWidth * (h / 24.0);
-          double endX = leftMargin + chartWidth * ((h + 1) / 24.0);
-          Rect rect = Rect.fromLTRB(startX, topMargin, endX, topMargin + chartHeight);
-          canvas.drawRect(rect, Paint()..color = bgColor);
+          bgPaint.color = bgColor;
+          canvas.drawRect(
+            Rect.fromLTRB(
+              leftMargin + chartWidth * (h / 24.0),
+              topMargin,
+              leftMargin + chartWidth * ((h + 1) / 24.0),
+              bottomY,
+            ),
+            bgPaint,
+          );
         }
       }
     }
 
-    Paint defaultGridPaint = Paint()..color = Colors.grey.withValues(alpha: 0.15)..strokeWidth = 1.0;
-    Paint zeroGridPaint = Paint()..color = Colors.grey.withValues(alpha: 0.45)..strokeWidth = 1.2;
+    final Paint defaultGridPaint = Paint()
+      ..color = isDarkTheme ? Colors.white.withValues(alpha: 0.08) : Colors.grey.withValues(alpha: 0.15)
+      ..strokeWidth = 1.0;
+    final Paint zeroGridPaint = Paint()
+      ..color = isDarkTheme ? Colors.white.withValues(alpha: 0.28) : Colors.grey.withValues(alpha: 0.45)
+      ..strokeWidth = 1.2;
 
     if (chartMode == 'battery') {
       for (int i = 0; i <= 4; i++) {
-        double y = topMargin + (chartHeight / 4.0) * i;
-        Paint currentPaint = (i == 2) ? zeroGridPaint : defaultGridPaint; 
-        canvas.drawLine(Offset(leftMargin, y), Offset(size.width - rightMargin, y), currentPaint);
-        _drawText(canvas, '${100 - i * 25}', Offset(5, y - 6), Colors.black38, 9);
-        _drawText(canvas, '${100 - i * 50}', Offset(size.width - rightMargin + 5, y - 6), Colors.black38, 9);
+        final double y = topMargin + (chartHeight / 4.0) * i;
+        canvas.drawLine(Offset(leftMargin, y), Offset(size.width - rightMargin, y), i == 2 ? zeroGridPaint : defaultGridPaint);
+        _paintCanvasText(canvas, '${100 - i * 25}', Offset(5, y - 6), axisLabelColor, 9);
+        _paintCanvasText(canvas, '${100 - i * 50}', Offset(size.width - rightMargin + 5, y - 6), axisLabelColor, 9);
       }
-      _drawText(canvas, '%', Offset(10, 0), Colors.black38, 9);
-      _drawText(canvas, 'A', Offset(size.width - rightMargin + 10, 0), Colors.black38, 9);
-      
+      _paintCanvasText(canvas, '%', const Offset(10, 0), axisLabelColor, 9);
+      _paintCanvasText(canvas, 'A', Offset(size.width - rightMargin + 10, 0), axisLabelColor, 9);
     } else if (chartMode == 'overview') {
       for (int i = 0; i <= 4; i++) {
-        double y = topMargin + (chartHeight / 4.0) * i;
-        double val = computedMaxKw - i * (computedMaxKw / 2.0); 
-        
-        Paint currentPaint = (val.abs() < 0.01) ? zeroGridPaint : defaultGridPaint; 
-        canvas.drawLine(Offset(leftMargin, y), Offset(size.width - rightMargin, y), currentPaint);
-        
-        String label = val.toStringAsFixed(1).replaceAll(RegExp(r'\.0$'), '');
-        _drawText(canvas, label, Offset(5, y - 6), Colors.black38, 9);
+        final double y = topMargin + (chartHeight / 4.0) * i;
+        final double val = computedMaxKw - i * (computedMaxKw / 2.0);
+        canvas.drawLine(Offset(leftMargin, y), Offset(size.width - rightMargin, y), val.abs() < 0.01 ? zeroGridPaint : defaultGridPaint);
 
-        double tempVal = computedMaxTemp - i * ((computedMaxTemp - computedMinTemp) / 4.0);
-        _drawText(canvas, '${tempVal.toInt()}', Offset(size.width - rightMargin + 5, y - 6), Colors.black38, 9);
+        final String label = val.toStringAsFixed(1).replaceAll(RegExp(r'\.0$'), '');
+        _paintCanvasText(canvas, label, Offset(5, y - 6), axisLabelColor, 9);
+
+        final double tempVal = computedMaxTemp - i * ((computedMaxTemp - computedMinTemp) / 4.0);
+        _paintCanvasText(canvas, '${tempVal.toInt()}', Offset(size.width - rightMargin + 5, y - 6), axisLabelColor, 9);
       }
-      _drawText(canvas, 'kW', Offset(10, 0), Colors.black38, 9);
-      _drawText(canvas, '°C', Offset(size.width - rightMargin + 10, 0), Colors.black38, 9); 
-      
+      _paintCanvasText(canvas, 'kW', const Offset(10, 0), axisLabelColor, 9);
+      _paintCanvasText(canvas, '°C', Offset(size.width - rightMargin + 10, 0), axisLabelColor, 9);
     } else if (chartMode == 'grid' || chartMode == 'home') {
       for (int i = 0; i <= 5; i++) {
-        double y = topMargin + (chartHeight / 5.0) * i;
-        Paint currentPaint = (i == 5) ? zeroGridPaint : defaultGridPaint; 
-        canvas.drawLine(Offset(leftMargin, y), Offset(size.width - rightMargin, y), currentPaint);
-        
-        double ratio = (5 - i) / 5.0;
-        _drawText(canvas, '${(240 * ratio).toInt()}', Offset(5, y - 6), Colors.black38, 9);
-        
-        double kwVal = computedMaxKw * ratio;
-        String label = kwVal.toStringAsFixed(1).replaceAll(RegExp(r'\.0$'), '');
-        _drawText(canvas, label, Offset(size.width - rightMargin + 5, y - 6), Colors.black38, 9);
-      }
-      _drawText(canvas, 'V', Offset(10, 0), Colors.black38, 9);
-      _drawText(canvas, 'kW', Offset(size.width - rightMargin + 10, 0), Colors.black38, 9);
+        final double y = topMargin + (chartHeight / 5.0) * i;
+        canvas.drawLine(Offset(leftMargin, y), Offset(size.width - rightMargin, y), i == 5 ? zeroGridPaint : defaultGridPaint);
 
+        final double ratio = (5 - i) / 5.0;
+        _paintCanvasText(canvas, '${(240 * ratio).toInt()}', Offset(5, y - 6), axisLabelColor, 9);
+
+        final String label = (computedMaxKw * ratio).toStringAsFixed(1).replaceAll(RegExp(r'\.0$'), '');
+        _paintCanvasText(canvas, label, Offset(size.width - rightMargin + 5, y - 6), axisLabelColor, 9);
+      }
+      _paintCanvasText(canvas, 'V', const Offset(10, 0), axisLabelColor, 9);
+      _paintCanvasText(canvas, 'kW', Offset(size.width - rightMargin + 10, 0), axisLabelColor, 9);
     } else {
+      final double maxLeft = maxY ?? 6000.0;
       for (int i = 0; i <= 5; i++) {
-        double y = topMargin + (chartHeight / 5.0) * i;
-        Paint currentPaint = (i == 5) ? zeroGridPaint : defaultGridPaint;
-        canvas.drawLine(Offset(leftMargin, y), Offset(size.width - rightMargin, y), currentPaint);
-        double ratio = (5 - i) / 5.0;
-        
+        final double y = topMargin + (chartHeight / 5.0) * i;
+        canvas.drawLine(Offset(leftMargin, y), Offset(size.width - rightMargin, y), i == 5 ? zeroGridPaint : defaultGridPaint);
         if (chartMode == 'solar') {
-          double maxLeft = maxY ?? 6000.0;
-          _drawText(canvas, '${(maxLeft * ratio).toInt()}', Offset(5, y - 6), Colors.black38, 9);
-        } 
+          _paintCanvasText(canvas, '${(maxLeft * ((5 - i) / 5.0)).toInt()}', Offset(5, y - 6), axisLabelColor, 9);
+        }
       }
       if (chartMode == 'solar') {
-        _drawText(canvas, 'W', Offset(10, 0), Colors.black38, 9);
+        _paintCanvasText(canvas, 'W', const Offset(10, 0), axisLabelColor, 9);
       }
     }
 
-    List<String> timeLabels = ['00:00', '04:00', '08:00', '12:00', '16:00', '20:00', '24:00'];
+    const List<String> timeLabels = ['00:00', '04:00', '08:00', '12:00', '16:00', '20:00', '24:00'];
     for (int i = 0; i < timeLabels.length; i++) {
-      double x = leftMargin + (chartWidth / (timeLabels.length - 1)) * i;
-      _drawText(canvas, timeLabels[i], Offset(x - 14, topMargin + chartHeight + 6), Colors.black38, 9);
+      final double x = leftMargin + (chartWidth / (timeLabels.length - 1)) * i;
+      _paintCanvasText(canvas, timeLabels[i], Offset(x - 14, bottomY + 6), axisLabelColor, 9);
     }
 
-    List<Offset> line1Points = [];
-    List<Offset> line2Points = [];
-    List<Offset> line3Points = [];
-    List<Offset> line4Points = [];
-    List<Offset> line5Points = [];
+    final List<Offset> line1Points = [];
+    final List<Offset> line2Points = [];
+    final List<Offset> line3Points = [];
+    final List<Offset> line4Points = [];
+    final List<Offset> line5Points = [];
 
-    double clampY(double y) => y.clamp(topMargin, topMargin + chartHeight);
+    double clampY(double y) => y.clamp(topMargin, bottomY);
 
-    for (var item in historyInvPs) {
-      double x = _calcX(item['created_at']?.toString() ?? '', leftMargin, chartWidth);
+    for (final item in historyInvPs) {
+      final double x = _calcX(item['created_at']?.toString() ?? '', leftMargin, chartWidth);
       if (chartMode == 'overview') {
-        double load = double.tryParse((item['ac_out_total_active_power'] ?? 0).toString()) ?? 0.0;
-        double s1 = double.tryParse((item['solar1_input_power'] ?? 0).toString()) ?? 0.0;
-        double s2 = double.tryParse((item['solar2_input_power'] ?? 0).toString()) ?? 0.0;
-        double acIn = double.tryParse((item['ac_in_total_active_power'] ?? 0).toString()) ?? 0.0;
-        
-        double maxKw = computedMaxKw; 
-        
-        line1Points.add(Offset(x, clampY(midY - ((load / 1000.0) / maxKw) * (chartHeight / 2.0))));
-        line2Points.add(Offset(x, clampY(midY - (((s1 + s2) / 1000.0) / maxKw) * (chartHeight / 2.0))));
-        line3Points.add(Offset(x, clampY(midY - ((acIn / 1000.0) / maxKw) * (chartHeight / 2.0))));
+        final double load = _toDouble(item['ac_out_total_active_power']);
+        final double solar = _toDouble(item['solar1_input_power']) + _toDouble(item['solar2_input_power']);
+        final double acIn = _toDouble(item['ac_in_total_active_power']);
 
+        line1Points.add(Offset(x, clampY(midY - ((load / 1000.0) / computedMaxKw) * (chartHeight / 2.0))));
+        line2Points.add(Offset(x, clampY(midY - ((solar / 1000.0) / computedMaxKw) * (chartHeight / 2.0))));
+        line3Points.add(Offset(x, clampY(midY - ((acIn / 1000.0) / computedMaxKw) * (chartHeight / 2.0))));
       } else if (chartMode == 'home') {
-        double loadW = double.tryParse((item['ac_out_total_active_power'] ?? 0).toString()) ?? 0.0;
-        line3Points.add(Offset(x, clampY(topMargin + chartHeight - ((loadW / 1000.0) / computedMaxKw) * chartHeight)));
-        
+        final double loadW = _toDouble(item['ac_out_total_active_power']);
+        line3Points.add(Offset(x, clampY(bottomY - ((loadW / 1000.0) / computedMaxKw) * chartHeight)));
       } else if (chartMode == 'solar') {
-        double s1 = double.tryParse((item['solar1_input_power'] ?? 0).toString()) ?? 0.0;
-        double s2 = double.tryParse((item['solar2_input_power'] ?? 0).toString()) ?? 0.0;
-        double maxLeft = maxY ?? 6000.0;
-        line1Points.add(Offset(x, topMargin + chartHeight - (s1 / maxLeft) * chartHeight));
-        line2Points.add(Offset(x, topMargin + chartHeight - (s2 / maxLeft) * chartHeight));
-        
+        final double s1 = _toDouble(item['solar1_input_power']);
+        final double s2 = _toDouble(item['solar2_input_power']);
+        final double maxLeft = maxY ?? 6000.0;
+        line1Points.add(Offset(x, clampY(bottomY - (s1 / maxLeft) * chartHeight)));
+        line2Points.add(Offset(x, clampY(bottomY - (s2 / maxLeft) * chartHeight)));
       } else if (chartMode == 'grid') {
-        double acInW = double.tryParse((item['ac_in_total_active_power'] ?? 0).toString()) ?? 0.0;
-        line3Points.add(Offset(x, clampY(topMargin + chartHeight - ((acInW / 1000.0) / computedMaxKw) * chartHeight)));
+        final double acInW = _toDouble(item['ac_in_total_active_power']);
+        line3Points.add(Offset(x, clampY(bottomY - ((acInW / 1000.0) / computedMaxKw) * chartHeight)));
       }
     }
 
-    for (var item in historyTest) {
-      double x = _calcX(item['created_at']?.toString() ?? '', leftMargin, chartWidth);
+    for (final item in historyTest) {
+      final double x = _calcX(item['created_at']?.toString() ?? '', leftMargin, chartWidth);
       if (chartMode == 'battery') {
-        double cap = double.tryParse((item['battery_capacity'] ?? 0).toString()) ?? 0.0;
-        double batI = double.tryParse((item['battery_current'] ?? 0).toString()) ?? 0.0;
-        line1Points.add(Offset(x, topMargin + chartHeight - (cap / 100.0) * chartHeight));
+        final double cap = _toDouble(item['battery_capacity']);
+        final double batI = _toDouble(item['battery_current']);
+        line1Points.add(Offset(x, clampY(bottomY - (cap / 100.0) * chartHeight)));
         line2Points.add(Offset(x, clampY(midY - (batI / 100.0) * (chartHeight / 2.0))));
       } else if (chartMode == 'home') {
-        double vR = double.tryParse((item['ac_out_v_r'] ?? 0).toString()) ?? 0.0;
-        double vS = double.tryParse((item['ac_out_v_s'] ?? 0).toString()) ?? 0.0;
-        line1Points.add(Offset(x, topMargin + chartHeight - (vR / 240.0) * chartHeight));
-        line2Points.add(Offset(x, topMargin + chartHeight - (vS / 240.0) * chartHeight));
+        line1Points.add(Offset(x, clampY(bottomY - (_toDouble(item['ac_out_v_r']) / 240.0) * chartHeight)));
+        line2Points.add(Offset(x, clampY(bottomY - (_toDouble(item['ac_out_v_s']) / 240.0) * chartHeight)));
       } else if (chartMode == 'grid') {
-        double vR = double.tryParse((item['ac_in_v_r'] ?? 0).toString()) ?? 0.0;
-        double vS = double.tryParse((item['ac_in_v_s'] ?? 0).toString()) ?? 0.0;
-        line1Points.add(Offset(x, topMargin + chartHeight - (vR / 240.0) * chartHeight));
-        line2Points.add(Offset(x, topMargin + chartHeight - (vS / 240.0) * chartHeight));
+        line1Points.add(Offset(x, clampY(bottomY - (_toDouble(item['ac_in_v_r']) / 240.0) * chartHeight)));
+        line2Points.add(Offset(x, clampY(bottomY - (_toDouble(item['ac_in_v_s']) / 240.0) * chartHeight)));
       } else if (chartMode == 'overview') {
-        double batV = double.tryParse((item['battery_voltage'] ?? 0).toString()) ?? 0.0;
-        double batI = double.tryParse((item['battery_current'] ?? 0).toString()) ?? 0.0;
-        double batP = batV * batI;
-        double maxKw = computedMaxKw;
+        final double batP = _toDouble(item['battery_voltage']) * _toDouble(item['battery_current']);
+        line4Points.add(Offset(x, clampY(midY - ((batP / 1000.0) / computedMaxKw) * (chartHeight / 2.0))));
 
-        line4Points.add(Offset(x, clampY(midY - ((batP / 1000.0) / maxKw) * (chartHeight / 2.0))));
-        
-        double temp = double.tryParse((item['inner_temp'] ?? 0).toString()) ?? 0.0;
-        double tempRatio = (temp - computedMinTemp) / (computedMaxTemp - computedMinTemp);
-        line5Points.add(Offset(x, clampY(topMargin + chartHeight - (tempRatio * chartHeight))));
+        final double temp = _toDouble(item['inner_temp']);
+        final double tempRatio = (temp - computedMinTemp) / (computedMaxTemp - computedMinTemp);
+        line5Points.add(Offset(x, clampY(bottomY - (tempRatio * chartHeight))));
       }
     }
 
-    double bottomY = topMargin + chartHeight;
-
-    if (chartMode == 'battery') {
-      _drawSmoothCurve(canvas, line1Points, const Color(0xFF0D9488), bottomY);
-      _drawSmoothCurve(canvas, line2Points, const Color(0xFF7C3AED), midY);
-      
-    } else if (chartMode == 'grid') {
-      _drawSmoothCurve(canvas, line1Points, const Color(0xFF9E9E9E), bottomY); 
-      _drawSmoothCurve(canvas, line2Points, const Color(0xFFE0E0E0), bottomY); 
-      _drawSmoothCurve(canvas, line3Points, const Color(0xFFFF5252), bottomY); 
-      
-    } else if (chartMode == 'home') {
-      _drawSmoothCurve(canvas, line1Points, const Color(0xFFC4A484), bottomY); 
-      _drawSmoothCurve(canvas, line2Points, const Color(0xFFE5D3B3), bottomY); 
-      _drawSmoothCurve(canvas, line3Points, const Color(0xFF2563EB), bottomY); 
-      
-    } else if (chartMode == 'solar') {
-      _drawSmoothCurve(canvas, line1Points, const Color(0xFFF97316), bottomY);
-      _drawSmoothCurve(canvas, line2Points, const Color(0xFF2563EB), bottomY);
-    } else if (chartMode == 'overview') {
-      _drawSmoothCurve(canvas, line1Points, const Color(0xFF3B82F6), midY); 
-      _drawSmoothCurve(canvas, line2Points, const Color(0xFFF59E0B), midY); 
-      _drawSmoothCurve(canvas, line3Points, const Color(0xFFFF5252), midY); 
-      _drawSmoothCurve(canvas, line4Points, const Color(0xFF10B981), midY); 
-      
-      _drawSmoothCurve(canvas, line5Points, const Color(0xFF424242), bottomY, isDashed: true, showFill: false); 
+    switch (chartMode) {
+      case 'battery':
+        _drawLineSeries(canvas, line1Points, batCapColor, bottomY);
+        _drawLineSeries(canvas, line2Points, batCurColor, midY);
+        break;
+      case 'grid':
+        _drawLineSeries(canvas, line1Points, gridV1Color, bottomY);
+        _drawLineSeries(canvas, line2Points, gridV2Color, bottomY);
+        _drawLineSeries(canvas, line3Points, const Color(0xFFFF5252), bottomY);
+        break;
+      case 'home':
+        _drawLineSeries(canvas, line1Points, const Color(0xFFD6B899), bottomY);
+        _drawLineSeries(canvas, line2Points, const Color(0xFFF3E5AB), bottomY);
+        _drawLineSeries(canvas, line3Points, powerBlueColor, bottomY);
+        break;
+      case 'solar':
+        _drawLineSeries(canvas, line1Points, const Color(0xFFFB923C), bottomY);
+        _drawLineSeries(canvas, line2Points, powerBlueColor, bottomY);
+        break;
+      case 'overview':
+        _drawLineSeries(canvas, line1Points, const Color(0xFF60A5FA), midY);
+        _drawLineSeries(canvas, line2Points, const Color(0xFFFBBF24), midY);
+        _drawLineSeries(canvas, line3Points, const Color(0xFFF87171), midY);
+        _drawLineSeries(canvas, line4Points, const Color(0xFF34D399), midY);
+        _drawLineSeries(canvas, line5Points, tempLineColor, bottomY, isDashed: true, showFill: false);
+        break;
     }
 
-    if (touchPosition != null) {
-      double touchX = touchPosition!.dx;
+    final List<Offset> anchorPoints = line1Points.isNotEmpty ? line1Points : line3Points;
+    if (touchPosition != null && anchorPoints.isNotEmpty) {
+      final double touchX = touchPosition!.dx;
       if (touchX >= leftMargin && touchX <= size.width - rightMargin) {
+        int closestIndex = 0;
         double minDistance = double.infinity;
-        int closestIndex = -1;
-        
-        for (int i = 0; i < line1Points.length; i++) {
-          double dist = (line1Points[i].dx - touchX).abs();
-          if (dist < minDistance) { minDistance = dist; closestIndex = i; }
+        for (int i = 0; i < anchorPoints.length; i++) {
+          final double dist = (anchorPoints[i].dx - touchX).abs();
+          if (dist < minDistance) {
+            minDistance = dist;
+            closestIndex = i;
+          }
         }
 
-        if (closestIndex != -1) {
-          double targetX = line1Points[closestIndex].dx;
-          canvas.drawLine(Offset(targetX, topMargin), Offset(targetX, topMargin + chartHeight), Paint()..color = Colors.teal.withValues(alpha: 0.7)..strokeWidth = 1.2);
+        final double targetX = anchorPoints[closestIndex].dx;
+        canvas.drawLine(
+          Offset(targetX, topMargin),
+          Offset(targetX, bottomY),
+          Paint()
+            ..color = (isDarkTheme ? const Color(0xFF2DD4BF) : Colors.teal).withValues(alpha: 0.75)
+            ..strokeWidth = 1.2,
+        );
 
-          Map<String, dynamic> itemData;
-          if (chartMode == 'overview' || chartMode == 'solar') {
-            int idx = closestIndex < historyInvPs.length ? closestIndex : historyInvPs.length - 1;
-            itemData = historyInvPs.isNotEmpty ? historyInvPs[idx] : {};
-          } else {
-            int idx = closestIndex < historyTest.length ? closestIndex : historyTest.length - 1;
-            itemData = historyTest.isNotEmpty ? historyTest[idx] : {};
-          }
-          
-          String rawTime = itemData['created_at']?.toString() ?? '';
-          String timeStr = rawTime.length >= 19 ? rawTime.substring(11, 19) : '00:00:00';
+        final bool useInvPsAsPrimary =
+            chartMode == 'overview' || chartMode == 'solar' || line1Points.isEmpty;
+        final List<Map<String, dynamic>> primaryList = useInvPsAsPrimary ? historyInvPs : historyTest;
+        final Map<String, dynamic> itemData = primaryList.isNotEmpty
+            ? primaryList[closestIndex.clamp(0, primaryList.length - 1)]
+            : const {};
 
-          double tooltipW = 150.0;
-          double tooltipH = chartMode == 'overview' ? 122.0 : (chartMode == 'solar' ? 65.0 : 85.0); 
-          double tooltipX = (targetX + tooltipW + 10 > size.width) ? targetX - tooltipW - 10 : targetX + 10;
-          double tooltipY = topMargin + 10;
-          RRect tooltipRRect = RRect.fromRectAndRadius(Rect.fromLTWH(tooltipX, tooltipY, tooltipW, tooltipH), const Radius.circular(8));
-          
-          canvas.drawRRect(tooltipRRect, Paint()..color = Colors.white.withValues(alpha: 0.90));
-          canvas.drawRRect(tooltipRRect, Paint()..color = Colors.grey.withValues(alpha: 0.2)..style = PaintingStyle.stroke);
+        final String rawTime = itemData['created_at']?.toString() ?? '';
+        final String timeStr = rawTime.length >= 19 ? rawTime.substring(11, 19) : '00:00:00';
 
-          _drawText(canvas, '🕒 $timeStr', Offset(tooltipX + 10, tooltipY + 8), Colors.black87, 10);
+        const double tooltipW = 152.0;
+        final double tooltipH = chartMode == 'overview' ? 122.0 : (chartMode == 'solar' ? 65.0 : 85.0);
+        final double tooltipX = (targetX + tooltipW + 10 > size.width) ? targetX - tooltipW - 10 : targetX + 10;
+        const double tooltipY = topMargin + 10;
 
-          if (chartMode == 'battery') {
-            _drawText(canvas, '電池容量: ${itemData['battery_capacity'] ?? '--'} %', Offset(tooltipX + 10, tooltipY + 28), Colors.teal.shade700, 10);
-            _drawText(canvas, '電池電流: ${itemData['battery_current'] ?? '--'} A', Offset(tooltipX + 10, tooltipY + 48), Colors.purple.shade700, 10);
-            
-          } else if (chartMode == 'home') {
-            _drawText(canvas, 'L1輸出電壓: ${itemData['ac_out_v_r'] ?? '--'} V', Offset(tooltipX + 10, tooltipY + 26), const Color(0xFFC4A484), 10);
-            _drawText(canvas, 'L2輸出電壓: ${itemData['ac_out_v_s'] ?? '--'} V', Offset(tooltipX + 10, tooltipY + 42), const Color(0xFFE5D3B3), 10);
-            
-            String outPower = '--';
-            if (historyInvPs.isNotEmpty) {
-              int idx = closestIndex < historyInvPs.length ? closestIndex : historyInvPs.length - 1;
-              outPower = historyInvPs[idx]['ac_out_total_active_power']?.toString() ?? '--';
-            }
-            _drawText(canvas, '輸出功率: $outPower W', Offset(tooltipX + 10, tooltipY + 58), const Color(0xFF2563EB), 10);
-            
-          } else if (chartMode == 'grid') {
-            _drawText(canvas, 'L1輸入電壓: ${itemData['ac_in_v_r'] ?? '--'} V', Offset(tooltipX + 10, tooltipY + 26), const Color(0xFF9E9E9E), 10);
-            _drawText(canvas, 'L2輸入電壓: ${itemData['ac_in_v_s'] ?? '--'} V', Offset(tooltipX + 10, tooltipY + 42), const Color(0xFFE0E0E0), 10);
-            
-            String inPower = '--';
-            if (historyInvPs.isNotEmpty) {
-              int idx = closestIndex < historyInvPs.length ? closestIndex : historyInvPs.length - 1;
-              inPower = historyInvPs[idx]['ac_in_total_active_power']?.toString() ?? '--';
-            }
-            _drawText(canvas, '輸入功率: $inPower W', Offset(tooltipX + 10, tooltipY + 58), const Color(0xFFFF5252), 10);
-            
-          } else if (chartMode == 'solar') {
-            _drawText(canvas, 'MPPT 1: ${itemData['solar1_input_power'] ?? '--'} W', Offset(tooltipX + 10, tooltipY + 26), Colors.orange.shade800, 10);
-            _drawText(canvas, 'MPPT 2: ${itemData['solar2_input_power'] ?? '--'} W', Offset(tooltipX + 10, tooltipY + 42), Colors.blue.shade800, 10);
-            
-          } else if (chartMode == 'overview') {
-            double load = double.tryParse((itemData['ac_out_total_active_power'] ?? 0).toString()) ?? 0.0;
-            double s1 = double.tryParse((itemData['solar1_input_power'] ?? 0).toString()) ?? 0.0;
-            double s2 = double.tryParse((itemData['solar2_input_power'] ?? 0).toString()) ?? 0.0;
-            
-            double acIn = 0.0;
-            if (historyInvPs.isNotEmpty) {
-              int idx = closestIndex < historyInvPs.length ? closestIndex : historyInvPs.length - 1;
-              acIn = double.tryParse((historyInvPs[idx]['ac_in_total_active_power'] ?? 0).toString()) ?? 0.0;
-            }
-            
-            double batP = 0.0;
-            double tempVal = 0.0; 
-            if (historyTest.isNotEmpty && line4Points.isNotEmpty) {
-              int bestTestIdx = 0;
-              double minXDiff = double.infinity;
-              for (int i = 0; i < line4Points.length; i++) {
-                double diff = (line4Points[i].dx - targetX).abs();
-                if (diff < minXDiff) { minXDiff = diff; bestTestIdx = i; }
+        _drawTooltipCard(canvas, Rect.fromLTWH(tooltipX, tooltipY, tooltipW, tooltipH), isDark: isDarkTheme, bgAlpha: 0.90);
+        _paintCanvasText(canvas, '🕒 $timeStr', Offset(tooltipX + 10, tooltipY + 8), isDarkTheme ? Colors.white : Colors.black87, 10);
+
+        if (chartMode == 'battery') {
+          _paintCanvasText(canvas, '電池容量: ${itemData['battery_capacity'] ?? '--'} %', Offset(tooltipX + 10, tooltipY + 28), batCapColor, 10);
+          _paintCanvasText(canvas, '電池電流: ${itemData['battery_current'] ?? '--'} A', Offset(tooltipX + 10, tooltipY + 48), batCurColor, 10);
+        } else if (chartMode == 'home') {
+          _paintCanvasText(canvas, 'L1輸出電壓: ${itemData['ac_out_v_r'] ?? '--'} V', Offset(tooltipX + 10, tooltipY + 26), const Color(0xFFD6B899), 10);
+          _paintCanvasText(canvas, 'L2輸出電壓: ${itemData['ac_out_v_s'] ?? '--'} V', Offset(tooltipX + 10, tooltipY + 42), isDarkTheme ? const Color(0xFFFDE68A) : const Color(0xFFC4A484), 10);
+          final String outPower = historyInvPs.isNotEmpty
+              ? (historyInvPs[closestIndex.clamp(0, historyInvPs.length - 1)]['ac_out_total_active_power']?.toString() ?? '--')
+              : '--';
+          _paintCanvasText(canvas, '輸出功率: $outPower W', Offset(tooltipX + 10, tooltipY + 58), powerBlueColor, 10);
+        } else if (chartMode == 'grid') {
+          _paintCanvasText(canvas, 'L1輸入電壓: ${itemData['ac_in_v_r'] ?? '--'} V', Offset(tooltipX + 10, tooltipY + 26), gridV1Color, 10);
+          _paintCanvasText(canvas, 'L2輸入電壓: ${itemData['ac_in_v_s'] ?? '--'} V', Offset(tooltipX + 10, tooltipY + 42), isDarkTheme ? Colors.white70 : Colors.black54, 10);
+          final String inPower = historyInvPs.isNotEmpty
+              ? (historyInvPs[closestIndex.clamp(0, historyInvPs.length - 1)]['ac_in_total_active_power']?.toString() ?? '--')
+              : '--';
+          _paintCanvasText(canvas, '輸入功率: $inPower W', Offset(tooltipX + 10, tooltipY + 58), const Color(0xFFF87171), 10);
+        } else if (chartMode == 'solar') {
+          _paintCanvasText(canvas, 'MPPT 1: ${itemData['solar1_input_power'] ?? '--'} W', Offset(tooltipX + 10, tooltipY + 26), const Color(0xFFFB923C), 10);
+          _paintCanvasText(canvas, 'MPPT 2: ${itemData['solar2_input_power'] ?? '--'} W', Offset(tooltipX + 10, tooltipY + 42), powerBlueColor, 10);
+        } else if (chartMode == 'overview') {
+          final double load = _toDouble(itemData['ac_out_total_active_power']);
+          final double solar = _toDouble(itemData['solar1_input_power']) + _toDouble(itemData['solar2_input_power']);
+          final double acIn = historyInvPs.isNotEmpty
+              ? _toDouble(historyInvPs[closestIndex.clamp(0, historyInvPs.length - 1)]['ac_in_total_active_power'])
+              : 0.0;
+
+          double batP = 0.0;
+          double tempVal = 0.0;
+          if (historyTest.isNotEmpty && line4Points.isNotEmpty) {
+            int bestTestIdx = 0;
+            double minXDiff = double.infinity;
+            for (int i = 0; i < line4Points.length; i++) {
+              final double diff = (line4Points[i].dx - targetX).abs();
+              if (diff < minXDiff) {
+                minXDiff = diff;
+                bestTestIdx = i;
               }
-              double v = double.tryParse((historyTest[bestTestIdx]['battery_voltage'] ?? 0).toString()) ?? 0.0;
-              double current = double.tryParse((historyTest[bestTestIdx]['battery_current'] ?? 0).toString()) ?? 0.0;
-              batP = v * current;
-              tempVal = double.tryParse((historyTest[bestTestIdx]['inner_temp'] ?? 0).toString()) ?? 0.0;
             }
-
-            _drawText(canvas, '電網: ${acIn.toStringAsFixed(0)} W', Offset(tooltipX + 10, tooltipY + 26), const Color(0xFFFF5252), 10);
-            _drawText(canvas, '負載: ${load.toStringAsFixed(0)} W', Offset(tooltipX + 10, tooltipY + 42), const Color(0xFF3B82F6), 10);
-            _drawText(canvas, '太陽能: ${(s1+s2).toStringAsFixed(0)} W', Offset(tooltipX + 10, tooltipY + 58), const Color(0xFFF59E0B), 10);
-            _drawText(canvas, '電池: ${batP.toStringAsFixed(0)} W', Offset(tooltipX + 10, tooltipY + 74), const Color(0xFF10B981), 10);
-            _drawText(canvas, '內部溫度: ${tempVal.toStringAsFixed(1)} °C', Offset(tooltipX + 10, tooltipY + 90), const Color(0xFF424242), 10);
+            batP = _toDouble(historyTest[bestTestIdx]['battery_voltage']) * _toDouble(historyTest[bestTestIdx]['battery_current']);
+            tempVal = _toDouble(historyTest[bestTestIdx]['inner_temp']);
           }
+
+          _paintCanvasText(canvas, '電網: ${acIn.toStringAsFixed(0)} W', Offset(tooltipX + 10, tooltipY + 26), const Color(0xFFF87171), 10);
+          _paintCanvasText(canvas, '負載: ${load.toStringAsFixed(0)} W', Offset(tooltipX + 10, tooltipY + 42), const Color(0xFF60A5FA), 10);
+          _paintCanvasText(canvas, '太陽能: ${solar.toStringAsFixed(0)} W', Offset(tooltipX + 10, tooltipY + 58), const Color(0xFFFBBF24), 10);
+          _paintCanvasText(canvas, '電池: ${batP.toStringAsFixed(0)} W', Offset(tooltipX + 10, tooltipY + 74), const Color(0xFF34D399), 10);
+          _paintCanvasText(canvas, '內部溫度: ${tempVal.toStringAsFixed(1)} °C', Offset(tooltipX + 10, tooltipY + 90), tempLineColor, 10);
         }
       }
     }
   }
 
-  void _drawSmoothCurve(Canvas canvas, List<Offset> points, Color color, double baselineY, {bool isDashed = false, bool showFill = true}) {
+  void _drawLineSeries(
+    Canvas canvas,
+    List<Offset> points,
+    Color color,
+    double baselineY, {
+    bool isDashed = false,
+    bool showFill = true,
+  }) {
     if (points.isEmpty) return;
 
-    // 🎯 徹底移除「移動平均 (Moving Average)」演算法
-    // 直接使用原始的 points 進行精準連線，確保任何瞬間的尖峰(如 12kW)都能 100% 頂到對應的刻度線
-    Path path = Path()..moveTo(points.first.dx, points.first.dy);
+    final Path path = Path()..moveTo(points.first.dx, points.first.dy);
     for (int i = 1; i < points.length; i++) {
       path.lineTo(points[i].dx, points[i].dy);
     }
 
     if (showFill) {
-      Path fillPath = Path.from(path);
-      fillPath.lineTo(points.last.dx, baselineY);
-      fillPath.lineTo(points.first.dx, baselineY);
-      fillPath.close();
+      final Path fillPath = Path.from(path)
+        ..lineTo(points.last.dx, baselineY)
+        ..lineTo(points.first.dx, baselineY)
+        ..close();
 
-      final Rect bounds = fillPath.getBounds();
-      Paint fillPaint = Paint()
-        ..style = PaintingStyle.fill
-        ..shader = LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: [
-            color.withValues(alpha: 0.35), 
-            color.withValues(alpha: 0.05), 
-          ],
-          stops: const [0.0, 1.0],
-        ).createShader(bounds);
-        
-      canvas.drawPath(fillPath, fillPaint);
+      canvas.drawPath(
+        fillPath,
+        Paint()
+          ..style = PaintingStyle.fill
+          ..shader = LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [
+              color.withValues(alpha: isDarkTheme ? 0.28 : 0.35),
+              color.withValues(alpha: 0.02),
+            ],
+          ).createShader(fillPath.getBounds()),
+      );
     }
 
-    Paint strokePaint = Paint()
+    final Paint strokePaint = Paint()
       ..color = color
       ..strokeWidth = 1.5
       ..style = PaintingStyle.stroke
       ..strokeCap = StrokeCap.round
-      ..strokeJoin = StrokeJoin.round; // 保留圓角接合，讓直線轉折處不刺眼
-    
-    if (isDashed) {
-      canvas.drawPath(dashPath(path, dashArray: CircularIntervalList<double>([4.0, 4.0])), strokePaint);
-    } else {
-      canvas.drawPath(path, strokePaint);
-    }
-  }
+      ..strokeJoin = StrokeJoin.round;
 
-  void _drawText(Canvas canvas, String text, Offset offset, Color color, double fontSize) {
-    TextPainter tp = TextPainter(text: TextSpan(text: text, style: TextStyle(color: color, fontSize: fontSize, fontWeight: FontWeight.bold)), textDirection: TextDirection.ltr);
-    tp.layout(); tp.paint(canvas, offset);
+    canvas.drawPath(
+      isDashed ? dashPath(path, dashArray: CircularIntervalList<double>([4.0, 4.0])) : path,
+      strokePaint,
+    );
   }
 
   @override
-  bool shouldRepaint(covariant DualAxisPowerChartPainter oldDelegate) => true;
+  bool shouldRepaint(covariant DualAxisPowerChartPainter oldDelegate) =>
+      oldDelegate.touchPosition != touchPosition ||
+      oldDelegate.chartMode != chartMode ||
+      oldDelegate.tariffMode != tariffMode ||
+      oldDelegate.maxY != maxY ||
+      oldDelegate.selectedDate != selectedDate ||
+      oldDelegate.isDarkTheme != isDarkTheme ||
+      oldDelegate.historyInvPs != historyInvPs ||
+      oldDelegate.historyTest != historyTest;
 }
 
 class SavingsBarChartPainter extends CustomPainter {
   final List<Map<String, dynamic>> savingsData;
   final Offset? touchPosition;
   final double maxSavings;
+  final bool isDarkTheme;
 
   SavingsBarChartPainter({
     required this.savingsData,
     required this.touchPosition,
     required this.maxSavings,
+    this.isDarkTheme = false,
   });
 
   @override
   void paint(Canvas canvas, Size size) {
-    final double leftMargin = 30.0;
-    final double rightMargin = 20.0;
-    final double topMargin = 20.0;
-    final double bottomMargin = 25.0;
+    const double leftMargin = 30.0;
+    const double rightMargin = 20.0;
+    const double topMargin = 20.0;
+    const double bottomMargin = 25.0;
 
     final double chartWidth = size.width - leftMargin - rightMargin;
     final double chartHeight = size.height - topMargin - bottomMargin;
+    final double bottomY = topMargin + chartHeight;
+    final double safeMax = maxSavings <= 0 ? 1.0 : maxSavings;
 
-    Paint gridPaint = Paint()..color = Colors.grey.withValues(alpha: 0.15)..strokeWidth = 1.0;
+    final Color axisLabelColor = isDarkTheme ? Colors.white54 : Colors.black38;
+    final Paint gridPaint = Paint()
+      ..color = isDarkTheme ? Colors.white.withValues(alpha: 0.08) : Colors.grey.withValues(alpha: 0.15)
+      ..strokeWidth = 1.0;
 
     for (int i = 0; i <= 4; i++) {
-      double y = topMargin + (chartHeight / 4.0) * i;
+      final double y = topMargin + (chartHeight / 4.0) * i;
       canvas.drawLine(Offset(leftMargin, y), Offset(size.width - rightMargin, y), gridPaint);
-      double val = maxSavings * (4 - i) / 4.0;
-      _drawText(canvas, val.toStringAsFixed(1), Offset(0, y - 6), Colors.black38, 9);
+      _paintCanvasText(canvas, (safeMax * (4 - i) / 4.0).toStringAsFixed(1), Offset(0, y - 6), axisLabelColor, 9);
     }
 
     for (int i = 0; i <= 24; i += 4) {
-      double x = leftMargin + (chartWidth / 24.0) * i;
-      _drawText(canvas, '${i.toString().padLeft(2, '0')}:00', Offset(x - 12, topMargin + chartHeight + 8), Colors.black38, 9);
+      final double x = leftMargin + (chartWidth / 24.0) * i;
+      _paintCanvasText(canvas, '${i.toString().padLeft(2, '0')}:00', Offset(x - 12, bottomY + 8), axisLabelColor, 9);
     }
 
-    double barWidth = (chartWidth / 24.0) * 0.6; 
-    
-    for (var item in savingsData) {
-      int hour = item['hour'];
-      double saved = item['saved'];
-      String period = item['period'];
+    final double slotWidth = chartWidth / 24.0;
+    final double barWidth = slotWidth * 0.6;
+    final Map<int, Map<String, dynamic>> byHour = {};
 
-      double x = leftMargin + (chartWidth / 24.0) * hour + (chartWidth / 24.0) / 2.0;
-      double barH = (saved / maxSavings) * chartHeight;
+    for (final item in savingsData) {
+      final int hour = item['hour'] as int;
+      byHour[hour] = item;
+      final double saved = _toDouble(item['saved']);
+      final String period = (item['period'] ?? '').toString();
+
+      final double x = leftMargin + slotWidth * hour + slotWidth / 2.0;
+      double barH = (saved / safeMax) * chartHeight;
       if (barH < 2 && saved > 0) barH = 2.0;
 
-      Color barColor = Colors.teal.shade300;
-      if (period == '尖峰') barColor = Colors.redAccent.shade200;
-      if (period == '半尖峰') barColor = Colors.orangeAccent;
+      Color barColor = const Color(0xFF2DD4BF);
+      if (period == '尖峰') barColor = const Color(0xFFF87171);
+      if (period == '半尖峰') barColor = const Color(0xFFFBBF24);
 
-      RRect barRect = RRect.fromRectAndRadius(
-        Rect.fromCenter(center: Offset(x, topMargin + chartHeight - barH / 2.0), width: barWidth, height: barH),
-        const Radius.circular(3)
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(
+          Rect.fromCenter(center: Offset(x, bottomY - barH / 2.0), width: barWidth, height: barH),
+          const Radius.circular(3),
+        ),
+        Paint()..color = barColor,
       );
-      canvas.drawRRect(barRect, Paint()..color = barColor);
     }
 
     if (touchPosition != null) {
-      double touchX = touchPosition!.dx;
+      final double touchX = touchPosition!.dx;
       if (touchX >= leftMargin && touchX <= size.width - rightMargin) {
-        int hoveredHour = ((touchX - leftMargin) / (chartWidth / 24.0)).floor();
-        hoveredHour = hoveredHour.clamp(0, 23);
+        final int hoveredHour = ((touchX - leftMargin) / slotWidth).floor().clamp(0, 23);
+        final Map<String, dynamic>? item = byHour[hoveredHour];
+        if (item != null) {
+          final double targetX = leftMargin + slotWidth * hoveredHour + slotWidth / 2.0;
+          canvas.drawLine(
+            Offset(targetX, topMargin),
+            Offset(targetX, bottomY),
+            Paint()
+              ..color = const Color(0xFF2DD4BF).withValues(alpha: 0.18)
+              ..strokeWidth = barWidth * 1.5,
+          );
 
-        var hoveredItem = savingsData.where((e) => e['hour'] == hoveredHour).toList();
-        if (hoveredItem.isNotEmpty) {
-          var item = hoveredItem.first;
-          double targetX = leftMargin + (chartWidth / 24.0) * hoveredHour + (chartWidth / 24.0) / 2.0;
-          
-          canvas.drawLine(Offset(targetX, topMargin), Offset(targetX, topMargin + chartHeight), Paint()..color = Colors.teal.withValues(alpha: 0.15)..strokeWidth = barWidth * 1.5);
+          const double tooltipW = 114.0;
+          const double tooltipH = 50.0;
+          final double tooltipX = (targetX + tooltipW + 10 > size.width) ? targetX - tooltipW - 10 : targetX + 10;
+          const double tooltipY = topMargin + 10;
 
-          double tooltipW = 110.0;
-          double tooltipH = 50.0;
-          double tooltipX = (targetX + tooltipW + 10 > size.width) ? targetX - tooltipW - 10 : targetX + 10;
-          double tooltipY = topMargin + 10;
-          
-          RRect tooltipRRect = RRect.fromRectAndRadius(Rect.fromLTWH(tooltipX, tooltipY, tooltipW, tooltipH), const Radius.circular(8));
-          canvas.drawRRect(tooltipRRect, Paint()..color = Colors.white.withValues(alpha: 0.95));
-          canvas.drawRRect(tooltipRRect, Paint()..color = Colors.grey.withValues(alpha: 0.3)..style = PaintingStyle.stroke);
-
-          _drawText(canvas, '${hoveredHour.toString().padLeft(2, '0')}:00 - ${hoveredHour+1}:00', Offset(tooltipX + 10, tooltipY + 8), Colors.black54, 10);
-          _drawText(canvas, '收益: NT\$ ${item['saved'].toStringAsFixed(1)}', Offset(tooltipX + 10, tooltipY + 26), Colors.teal.shade700, 11);
+          _drawTooltipCard(canvas, Rect.fromLTWH(tooltipX, tooltipY, tooltipW, tooltipH), isDark: isDarkTheme);
+          _paintCanvasText(
+            canvas,
+            '${hoveredHour.toString().padLeft(2, '0')}:00 - ${hoveredHour + 1}:00',
+            Offset(tooltipX + 10, tooltipY + 8),
+            isDarkTheme ? Colors.white70 : Colors.black54,
+            10,
+          );
+          _paintCanvasText(
+            canvas,
+            '收益: NT\$ ${_toDouble(item['saved']).toStringAsFixed(1)}',
+            Offset(tooltipX + 10, tooltipY + 26),
+            isDarkTheme ? const Color(0xFF2DD4BF) : Colors.teal.shade700,
+            11,
+          );
         }
       }
     }
   }
 
-  void _drawText(Canvas canvas, String text, Offset offset, Color color, double fontSize) {
-    TextPainter tp = TextPainter(text: TextSpan(text: text, style: TextStyle(color: color, fontSize: fontSize, fontWeight: FontWeight.bold)), textDirection: TextDirection.ltr);
-    tp.layout(); tp.paint(canvas, offset);
-  }
-
   @override
-  bool shouldRepaint(covariant SavingsBarChartPainter oldDelegate) => true;
+  bool shouldRepaint(covariant SavingsBarChartPainter oldDelegate) =>
+      oldDelegate.touchPosition != touchPosition ||
+      oldDelegate.maxSavings != maxSavings ||
+      oldDelegate.isDarkTheme != isDarkTheme ||
+      oldDelegate.savingsData != savingsData;
 }

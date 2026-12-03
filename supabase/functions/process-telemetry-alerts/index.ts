@@ -330,12 +330,16 @@ serve(async (req: Request) => {
       newStates.is_battery_full = false;  
     } 
 
-    if (capacity <= 20 && !oldStates.is_battery_low) { 
-      newStates.is_battery_low = true; 
-      if (settings.battery_low) pushMessages.push("電池電量過低 (<20%)"); 
-    } else if (capacity >= 22 && oldStates.is_battery_low) { 
-      newStates.is_battery_low = false; 
-    } 
+    // 確保 capacity 為有效數值（若 0% 也需要告警可保留 >= 0；若設備未連線會傳 0 則可改 > 0）
+    if (typeof capacity === 'number' && !Number.isNaN(capacity)) {
+      if (capacity < 20 && !oldStates.is_battery_low) {
+        newStates.is_battery_low = true;
+        // 若想在推播中一併帶出當下實際趴數，也可寫成：`電池電量過低 (${capacity}% < 20%)`
+        if (settings?.battery_low) pushMessages.push("電池電量過低 (<20%)");
+      } else if (capacity >= 22 && oldStates.is_battery_low) {
+        newStates.is_battery_low = false;
+      }
+    }
 
     const currentTime = Date.now();
 
