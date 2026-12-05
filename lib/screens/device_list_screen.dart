@@ -131,6 +131,9 @@ class _DeviceListScreenState extends State<DeviceListScreen> with WidgetsBinding
 
   bool _isLoading = true;
   bool _isFetching = false;
+  bool _hasPendingReload = false;     // 👈 新增：記錄查詢期間是否有新的重載請求
+  bool _pendingReloadSilent = true;   // 👈 新增：記錄排隊中的重載是否需顯示轉圈
+  String? _verifiedRoleUserId;        // 👈 新增：記錄已向雲端核實過角色的 User ID
   JsonMapList _devices = [];
 
   SupabaseClient get _supabase => Supabase.instance.client;
@@ -151,7 +154,10 @@ class _DeviceListScreenState extends State<DeviceListScreen> with WidgetsBinding
     _authStateSubscription = _supabase.auth.onAuthStateChange.listen((data) {
       final AuthChangeEvent event = data.event;
       if ((event == AuthChangeEvent.initialSession || event == AuthChangeEvent.signedIn) && mounted) {
-        _reloadDeviceList(isSilent: true);
+        _setupAllSubscriptions();
+        _reloadDeviceList(isSilent: _devices.isNotEmpty);
+      } else if (event == AuthChangeEvent.signedOut) {
+        _verifiedRoleUserId = null;
       }
     });
   }
@@ -159,9 +165,9 @@ class _DeviceListScreenState extends State<DeviceListScreen> with WidgetsBinding
   @override
   void didUpdateWidget(DeviceListScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.accountType != widget.accountType) {
+    if (oldWidget.accountType != widget.accountType && widget.accountType.isNotEmpty) {
       setState(() => _localAccountType = widget.accountType);
-      _reloadDeviceList();
+      _reloadDeviceList(isSilent: _devices.isNotEmpty);
     }
   }
 
@@ -385,7 +391,12 @@ class _DeviceListScreenState extends State<DeviceListScreen> with WidgetsBinding
   }
 
   Future<void> _fetchData({bool isSilent = false}) async {
-    if (_isFetching) return;
+    if (_isFetching) {
+      // 🎯 關鍵修正：若前一次查詢還在執行中，將新的重載請求排入佇列，絕不直接 return 丟棄
+      _hasPendingReload = true;
+      if (!isSilent) _pendingReloadSilent = false;
+      return;
+    }
     _isFetching = true;
 
     if (!isSilent && mounted) setState(() => _isLoading = true);
@@ -399,6 +410,13 @@ class _DeviceListScreenState extends State<DeviceListScreen> with WidgetsBinding
       }
     } finally {
       _isFetching = false;
+      // 若查詢期間有收到權限變更或 Session 恢復訊號，立即接續執行最新查詢
+      if (_hasPendingReload && mounted) {
+        final bool nextSilent = _pendingReloadSilent;
+        _hasPendingReload = false;
+        _pendingReloadSilent = true;
+        _fetchData(isSilent: nextSilent);
+      }
     }
   }
 
@@ -407,6 +425,27 @@ class _DeviceListScreenState extends State<DeviceListScreen> with WidgetsBinding
     if (user == null) return [];
 
     try {
+      // 🎯 雙重保險：網頁版剛登入或按 F5 時若外層尚未傳入 root 角色，主動向 profiles 核實一次
+      if (!_isAdmin && _verifiedRoleUserId != user.id) {
+        final profileData = await _supabase
+            .from('profiles')
+            .select('role')
+            .eq('id', user.id)
+            .maybeSingle();
+
+        if (profileData != null) {
+          _verifiedRoleUserId = user.id;
+          final String dbRole = (profileData['role'] ?? '').toString();
+          if (dbRole.isNotEmpty && dbRole != _localAccountType) {
+            if (mounted) {
+              setState(() => _localAccountType = dbRole);
+            } else {
+              _localAccountType = dbRole;
+            }
+          }
+        }
+      }
+
       final List response = _isAdmin
           ? await _supabase.rpc('get_all_devices_admin')
           : await _supabase.rpc('get_accessible_devices');
