@@ -8,9 +8,13 @@ import 'package:mqtt_client/mqtt_server_client.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../utils/audit_logger.dart';
 import 'dashboard/dtu_replacement_screen.dart';
+import 'dtu_connection_status_dialog.dart';
 
+// 🎯 單層 typedef 別名，徹底避免瀏覽器複製貼上時雙層角括號被吞掉
 typedef ConnectivityList = List<ConnectivityResult>;
-typedef MqttMsgBatch = List<MqttReceivedMessage<MqttMessage?>>;
+typedef NullableMqttMsg = MqttMessage?;
+typedef ReceivedMqttItem = MqttReceivedMessage<NullableMqttMsg>;
+typedef MqttMsgBatch = List<ReceivedMqttItem>;
 
 const Color _kBgTop = Color(0xFF0A0E14);
 const Color _kBgBottom = Color(0xFF030406);
@@ -47,25 +51,38 @@ String _getFriendlyErrorMsg(dynamic e) {
   return '發生系統連線異常，請稍後再試。';
 }
 
-void _showAdvSnackBar(BuildContext context, String msg, {Color bgColor = _kPrimaryBtnTeal}) {
+void _showAdvSnackBar(
+  BuildContext context,
+  String msg, {
+  Color bgColor = _kPrimaryBtnTeal,
+  int durationMs = 1500,
+}) {
   ScaffoldMessenger.of(context)
     ..clearSnackBars()
     ..showSnackBar(
       SnackBar(
-        content: Text(msg, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600)),
+        content: Text(
+          msg,
+          style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600),
+        ),
         backgroundColor: bgColor,
         behavior: SnackBarBehavior.floating,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-        duration: const Duration(milliseconds: 1200),
+        duration: Duration(milliseconds: durationMs),
       ),
     );
 }
 
-BoxDecoration _obsidianCardDecoration({double radius = 16, double opacity = _kCardOpacity}) {
+BoxDecoration _obsidianCardDecoration({
+  double radius = 16,
+  double opacity = _kCardOpacity,
+}) {
   return BoxDecoration(
     color: _kDarkCardBg.withValues(alpha: opacity),
     borderRadius: BorderRadius.circular(radius),
-    border: Border.all(color: Colors.white.withValues(alpha: _kCardBorderOpacity)),
+    border: Border.all(
+      color: Colors.white.withValues(alpha: _kCardBorderOpacity),
+    ),
     boxShadow: [
       BoxShadow(
         color: Colors.black.withValues(alpha: 0.35),
@@ -85,12 +102,24 @@ PreferredSizeWidget _buildAdvAppBar(
   return AppBar(
     systemOverlayStyle: SystemUiOverlayStyle.light,
     centerTitle: centerTitle,
-    title: Text(title, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.white)),
-    backgroundColor: transparent ? Colors.transparent : _kAppBarBg.withValues(alpha: 0.92),
+    title: Text(
+      title,
+      style: const TextStyle(
+        fontSize: 16,
+        fontWeight: FontWeight.bold,
+        color: Colors.white,
+      ),
+    ),
+    backgroundColor:
+        transparent ? Colors.transparent : _kAppBarBg.withValues(alpha: 0.92),
     surfaceTintColor: Colors.transparent,
     elevation: 0,
     leading: IconButton(
-      icon: const Icon(Icons.arrow_back_ios_new_rounded, size: 17, color: Colors.white),
+      icon: const Icon(
+        Icons.arrow_back_ios_new_rounded,
+        size: 17,
+        color: Colors.white,
+      ),
       onPressed: () => Navigator.pop(context),
     ),
   );
@@ -126,34 +155,57 @@ class _AdminPromotionScreenState extends State<AdminPromotionScreen> {
     if (!makeAdmin) {
       final bool? confirm = await showDialog<bool>(
         context: context,
-        builder: (dialogCtx) => BackdropFilter(
+        builder: (BuildContext dialogCtx) => BackdropFilter(
           filter: ImageFilter.blur(sigmaX: 10, sigmaY: 10),
           child: AlertDialog(
             backgroundColor: const Color(0xFF141B24).withValues(alpha: 0.94),
             elevation: 0,
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(20),
-              side: BorderSide(color: Colors.white.withValues(alpha: 0.16), width: 1.2),
+              side: BorderSide(
+                color: Colors.white.withValues(alpha: 0.16),
+                width: 1.2,
+              ),
             ),
             title: const Row(
               children: [
                 Icon(Icons.warning_amber_rounded, color: _kAccentRed, size: 22),
                 SizedBox(width: 8),
-                Text('撤銷權限確認', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: Colors.white)),
+                Text(
+                  '撤銷權限確認',
+                  style: TextStyle(
+                    fontWeight: FontWeight.bold,
+                    fontSize: 16,
+                    color: Colors.white,
+                  ),
+                ),
               ],
             ),
             content: Text(
               '確定要將 $email 降級為一般使用者嗎？\n對方將立即失去全系統設備的檢視與操作權限。',
-              style: const TextStyle(height: 1.5, color: Colors.white70, fontSize: 13.5),
+              style: const TextStyle(
+                height: 1.5,
+                color: Colors.white70,
+                fontSize: 13.5,
+              ),
             ),
             actions: [
               TextButton(
                 onPressed: () => Navigator.pop(dialogCtx, false),
-                child: const Text('取消', style: TextStyle(color: Colors.white54)),
+                child: const Text(
+                  '取消',
+                  style: TextStyle(color: Colors.white54),
+                ),
               ),
               TextButton(
                 onPressed: () => Navigator.pop(dialogCtx, true),
-                child: const Text('確定撤銷', style: TextStyle(color: _kAccentRed, fontWeight: FontWeight.bold)),
+                child: const Text(
+                  '確定撤銷',
+                  style: TextStyle(
+                    color: _kAccentRed,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
               ),
             ],
           ),
@@ -165,8 +217,13 @@ class _AdminPromotionScreenState extends State<AdminPromotionScreen> {
     setState(() => _isProcessing = true);
 
     try {
-      final String rpcName = makeAdmin ? 'promote_to_admin_by_email' : 'demote_from_admin_by_email';
-      final response = await Supabase.instance.client.rpc(rpcName, params: {'target_email': email});
+      final String rpcName = makeAdmin
+          ? 'promote_to_admin_by_email'
+          : 'demote_from_admin_by_email';
+      final dynamic response = await Supabase.instance.client.rpc(
+        rpcName,
+        params: {'target_email': email},
+      );
 
       if (!mounted) return;
 
@@ -175,10 +232,20 @@ class _AdminPromotionScreenState extends State<AdminPromotionScreen> {
         FocusScope.of(context).unfocus();
         _showAdvSnackBar(context, response['message'].toString());
       } else {
-        _showAdvSnackBar(context, response['message'].toString(), bgColor: Colors.redAccent);
+        _showAdvSnackBar(
+          context,
+          response['message'].toString(),
+          bgColor: Colors.redAccent,
+        );
       }
     } catch (e) {
-      if (mounted) _showAdvSnackBar(context, _getFriendlyErrorMsg(e), bgColor: Colors.redAccent);
+      if (mounted) {
+        _showAdvSnackBar(
+          context,
+          _getFriendlyErrorMsg(e),
+          bgColor: Colors.redAccent,
+        );
+      }
     } finally {
       if (mounted) setState(() => _isProcessing = false);
     }
@@ -209,17 +276,28 @@ class _AdminPromotionScreenState extends State<AdminPromotionScreen> {
                   decoration: BoxDecoration(
                     color: _kAccentRed.withValues(alpha: 0.12),
                     borderRadius: BorderRadius.circular(16),
-                    border: Border.all(color: _kAccentRed.withValues(alpha: 0.35)),
+                    border: Border.all(
+                      color: _kAccentRed.withValues(alpha: 0.35),
+                    ),
                   ),
                   child: const Row(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Icon(Icons.admin_panel_settings_rounded, color: _kAccentRed, size: 24),
+                      Icon(
+                        Icons.admin_panel_settings_rounded,
+                        color: _kAccentRed,
+                        size: 24,
+                      ),
                       SizedBox(width: 12),
                       Expanded(
                         child: Text(
                           '升級權限後，該帳號將獲得系統管理員權限；若撤銷權限，該帳號將恢復為一般使用者權限。',
-                          style: TextStyle(fontSize: 13, color: Color(0xFFFCA5A5), height: 1.5, fontWeight: FontWeight.w600),
+                          style: TextStyle(
+                            fontSize: 13,
+                            color: Color(0xFFFCA5A5),
+                            height: 1.5,
+                            fontWeight: FontWeight.w600,
+                          ),
                         ),
                       ),
                     ],
@@ -234,7 +312,11 @@ class _AdminPromotionScreenState extends State<AdminPromotionScreen> {
                     children: [
                       const Text(
                         '輸入欲設定的帳號 (電子郵件)：',
-                        style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.bold, color: Colors.white),
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.bold,
+                          color: Colors.white,
+                        ),
                       ),
                       const SizedBox(height: 14),
                       TextField(
@@ -245,16 +327,24 @@ class _AdminPromotionScreenState extends State<AdminPromotionScreen> {
                         decoration: InputDecoration(
                           hintText: 'example@email.com',
                           hintStyle: const TextStyle(color: Colors.white38),
-                          prefixIcon: const Icon(Icons.email_outlined, color: _kAccentTeal),
+                          prefixIcon: const Icon(
+                            Icons.email_outlined,
+                            color: _kAccentTeal,
+                          ),
                           filled: true,
                           fillColor: _kInputFillBg,
                           enabledBorder: OutlineInputBorder(
                             borderRadius: BorderRadius.circular(12),
-                            borderSide: BorderSide(color: Colors.white.withValues(alpha: 0.14)),
+                            borderSide: BorderSide(
+                              color: Colors.white.withValues(alpha: 0.14),
+                            ),
                           ),
                           focusedBorder: OutlineInputBorder(
                             borderRadius: BorderRadius.circular(12),
-                            borderSide: const BorderSide(color: _kAccentTeal, width: 1.4),
+                            borderSide: const BorderSide(
+                              color: _kAccentTeal,
+                              width: 1.4,
+                            ),
                           ),
                         ),
                       ),
@@ -268,13 +358,30 @@ class _AdminPromotionScreenState extends State<AdminPromotionScreen> {
                                 disabledBackgroundColor: Colors.white12,
                                 foregroundColor: Colors.white,
                                 padding: const EdgeInsets.symmetric(vertical: 14),
-                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
                                 elevation: 0,
                               ),
-                              onPressed: _isProcessing ? null : () => _changeAdminRole(true),
+                              onPressed: _isProcessing
+                                  ? null
+                                  : () => _changeAdminRole(true),
                               child: _isProcessing
-                                  ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2))
-                                  : const Text('升級權限', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
+                                  ? const SizedBox(
+                                      width: 18,
+                                      height: 18,
+                                      child: CircularProgressIndicator(
+                                        color: Colors.white,
+                                        strokeWidth: 2,
+                                      ),
+                                    )
+                                  : const Text(
+                                      '升級權限',
+                                      style: TextStyle(
+                                        fontWeight: FontWeight.bold,
+                                        fontSize: 14,
+                                      ),
+                                    ),
                             ),
                           ),
                           const SizedBox(width: 12),
@@ -282,12 +389,26 @@ class _AdminPromotionScreenState extends State<AdminPromotionScreen> {
                             child: OutlinedButton(
                               style: OutlinedButton.styleFrom(
                                 foregroundColor: _kAccentRed,
-                                side: BorderSide(color: _isProcessing ? Colors.white24 : _kAccentRed.withValues(alpha: 0.7)),
+                                side: BorderSide(
+                                  color: _isProcessing
+                                      ? Colors.white24
+                                      : _kAccentRed.withValues(alpha: 0.7),
+                                ),
                                 padding: const EdgeInsets.symmetric(vertical: 14),
-                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
                               ),
-                              onPressed: _isProcessing ? null : () => _changeAdminRole(false),
-                              child: const Text('撤銷權限', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
+                              onPressed: _isProcessing
+                                  ? null
+                                  : () => _changeAdminRole(false),
+                              child: const Text(
+                                '撤銷權限',
+                                style: TextStyle(
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: 14,
+                                ),
+                              ),
                             ),
                           ),
                         ],
@@ -327,8 +448,8 @@ class DeviceAdvancedSettingsScreen extends StatelessWidget {
 
     final String? submittedPwd = await showDialog<String>(
       context: parentContext,
-      builder: (dialogContext) => StatefulBuilder(
-        builder: (stateContext, setState) {
+      builder: (BuildContext dialogContext) => StatefulBuilder(
+        builder: (BuildContext stateContext, StateSetter setState) {
           return BackdropFilter(
             filter: ImageFilter.blur(sigmaX: 10, sigmaY: 10),
             child: AlertDialog(
@@ -336,13 +457,23 @@ class DeviceAdvancedSettingsScreen extends StatelessWidget {
               elevation: 0,
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(20),
-                side: BorderSide(color: Colors.white.withValues(alpha: 0.18), width: 1.2),
+                side: BorderSide(
+                  color: Colors.white.withValues(alpha: 0.18),
+                  width: 1.2,
+                ),
               ),
               title: const Row(
                 children: [
                   Icon(Icons.lock_outline_rounded, color: _kAccentTeal, size: 20),
                   SizedBox(width: 8),
-                  Text('需要密碼授權', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.white)),
+                  Text(
+                    '需要密碼授權',
+                    style: TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.bold,
+                      color: Colors.white,
+                    ),
+                  ),
                 ],
               ),
               content: TextField(
@@ -350,29 +481,46 @@ class DeviceAdvancedSettingsScreen extends StatelessWidget {
                 obscureText: !isPasswordVisible,
                 style: const TextStyle(color: Colors.white),
                 cursorColor: _kAccentTeal,
-                onSubmitted: (val) => Navigator.pop(dialogContext, val),
+                onSubmitted: (String val) => Navigator.pop(dialogContext, val),
                 decoration: InputDecoration(
                   hintText: '請輸入通訊模組更換密碼',
                   hintStyle: const TextStyle(color: Colors.white54, fontSize: 13),
-                  enabledBorder: const UnderlineInputBorder(borderSide: BorderSide(color: Colors.white24)),
-                  focusedBorder: const UnderlineInputBorder(borderSide: BorderSide(color: _kAccentTeal)),
+                  enabledBorder: const UnderlineInputBorder(
+                    borderSide: BorderSide(color: Colors.white24),
+                  ),
+                  focusedBorder: const UnderlineInputBorder(
+                    borderSide: BorderSide(color: _kAccentTeal),
+                  ),
                   suffixIcon: IconButton(
                     icon: Icon(
-                      isPasswordVisible ? Icons.visibility_rounded : Icons.visibility_off_rounded,
+                      isPasswordVisible
+                          ? Icons.visibility_rounded
+                          : Icons.visibility_off_rounded,
                       color: Colors.white54,
                     ),
-                    onPressed: () => setState(() => isPasswordVisible = !isPasswordVisible),
+                    onPressed: () =>
+                        setState(() => isPasswordVisible = !isPasswordVisible),
                   ),
                 ),
               ),
               actions: [
                 TextButton(
                   onPressed: () => Navigator.pop(dialogContext),
-                  child: const Text('取消', style: TextStyle(color: Colors.white54)),
+                  child: const Text(
+                    '取消',
+                    style: TextStyle(color: Colors.white54),
+                  ),
                 ),
                 TextButton(
-                  onPressed: () => Navigator.pop(dialogContext, pwdController.text),
-                  child: const Text('確認執行', style: TextStyle(color: _kAccentTeal, fontWeight: FontWeight.bold)),
+                  onPressed: () =>
+                      Navigator.pop(dialogContext, pwdController.text),
+                  child: const Text(
+                    '確認執行',
+                    style: TextStyle(
+                      color: _kAccentTeal,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
                 ),
               ],
             ),
@@ -381,7 +529,6 @@ class DeviceAdvancedSettingsScreen extends StatelessWidget {
       ),
     );
 
-    // 🎯 等待 350ms 讓 AlertDialog 退場淡出動畫完全卸載 TextField 後再釋放控制器
     Future.delayed(const Duration(milliseconds: 350), pwdController.dispose);
 
     if (submittedPwd == null || !parentContext.mounted) return;
@@ -390,11 +537,18 @@ class DeviceAdvancedSettingsScreen extends StatelessWidget {
       Navigator.push(
         parentContext,
         MaterialPageRoute(
-          builder: (_) => DtuReplacementScreen(deviceDbId: deviceDbId, inverterSn: inverterSn),
+          builder: (_) => DtuReplacementScreen(
+            deviceDbId: deviceDbId,
+            inverterSn: inverterSn,
+          ),
         ),
       );
     } else {
-      _showAdvSnackBar(parentContext, '授權密碼錯誤，拒絕存取！', bgColor: Colors.redAccent);
+      _showAdvSnackBar(
+        parentContext,
+        '授權密碼錯誤，拒絕存取！',
+        bgColor: Colors.redAccent,
+      );
     }
   }
 
@@ -406,8 +560,8 @@ class DeviceAdvancedSettingsScreen extends StatelessWidget {
       context: parentContext,
       barrierDismissible: false,
       barrierColor: Colors.black.withValues(alpha: 0.55),
-      builder: (dialogContext) => StatefulBuilder(
-        builder: (stateContext, setState) {
+      builder: (BuildContext dialogContext) => StatefulBuilder(
+        builder: (BuildContext stateContext, StateSetter setState) {
           return BackdropFilter(
             filter: ImageFilter.blur(sigmaX: 10, sigmaY: 10),
             child: AlertDialog(
@@ -415,13 +569,23 @@ class DeviceAdvancedSettingsScreen extends StatelessWidget {
               elevation: 0,
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(20),
-                side: BorderSide(color: Colors.white.withValues(alpha: 0.18), width: 1.2),
+                side: BorderSide(
+                  color: Colors.white.withValues(alpha: 0.18),
+                  width: 1.2,
+                ),
               ),
               title: const Row(
                 children: [
                   Icon(Icons.send_to_mobile_rounded, color: _kAccentAmber),
                   SizedBox(width: 8),
-                  Text('設備移轉', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.white)),
+                  Text(
+                    '設備移轉',
+                    style: TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.bold,
+                      color: Colors.white,
+                    ),
+                  ),
                 ],
               ),
               content: Column(
@@ -429,7 +593,11 @@ class DeviceAdvancedSettingsScreen extends StatelessWidget {
                 children: [
                   const Text(
                     '請輸入接收者的註冊帳號 (電子郵件)，系統將產生一組 6 位數接收碼。',
-                    style: TextStyle(fontSize: 13, color: Colors.white70, height: 1.5),
+                    style: TextStyle(
+                      fontSize: 13,
+                      color: Colors.white70,
+                      height: 1.5,
+                    ),
                   ),
                   const SizedBox(height: 16),
                   TextField(
@@ -440,35 +608,52 @@ class DeviceAdvancedSettingsScreen extends StatelessWidget {
                     decoration: const InputDecoration(
                       labelText: '接收者帳號 (電子郵件)',
                       labelStyle: TextStyle(color: Colors.white54, fontSize: 13),
-                      enabledBorder: UnderlineInputBorder(borderSide: BorderSide(color: Colors.white24)),
-                      focusedBorder: UnderlineInputBorder(borderSide: BorderSide(color: _kAccentAmber)),
-                      prefixIcon: Icon(Icons.email_outlined, color: _kAccentAmber),
+                      enabledBorder: UnderlineInputBorder(
+                        borderSide: BorderSide(color: Colors.white24),
+                      ),
+                      focusedBorder: UnderlineInputBorder(
+                        borderSide: BorderSide(color: _kAccentAmber),
+                      ),
+                      prefixIcon: Icon(
+                        Icons.email_outlined,
+                        color: _kAccentAmber,
+                      ),
                     ),
                   ),
                 ],
               ),
               actions: [
                 TextButton(
-                  onPressed: isProcessing ? null : () => Navigator.pop(dialogContext),
-                  child: const Text('取消', style: TextStyle(color: Colors.white54)),
+                  onPressed: isProcessing
+                      ? null
+                      : () => Navigator.pop(dialogContext),
+                  child: const Text(
+                    '取消',
+                    style: TextStyle(color: Colors.white54),
+                  ),
                 ),
                 ElevatedButton(
                   style: ElevatedButton.styleFrom(
                     backgroundColor: _kAccentAmber,
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(8),
+                    ),
                     elevation: 0,
                   ),
                   onPressed: isProcessing
                       ? null
                       : () async {
-                          final String targetEmail = emailController.text.trim();
+                          final String targetEmail =
+                              emailController.text.trim();
                           if (targetEmail.isEmpty) return;
 
-                          final NavigatorState nav = Navigator.of(dialogContext);
+                          final NavigatorState nav =
+                              Navigator.of(dialogContext);
                           setState(() => isProcessing = true);
 
                           try {
-                            final response = await Supabase.instance.client.rpc(
+                            final dynamic response =
+                                await Supabase.instance.client.rpc(
                               'initiate_device_transfer',
                               params: {
                                 'p_device_id': int.tryParse(deviceDbId) ?? 0,
@@ -480,20 +665,45 @@ class DeviceAdvancedSettingsScreen extends StatelessWidget {
                             if (!parentContext.mounted) return;
 
                             if (response['success'] == true) {
-                              _showVerificationCodeDialog(parentContext, targetEmail, response['code'].toString());
+                              _showVerificationCodeDialog(
+                                parentContext,
+                                targetEmail,
+                                response['code'].toString(),
+                              );
                             } else {
-                              _showAdvSnackBar(parentContext, response['message'].toString(), bgColor: Colors.redAccent);
+                              _showAdvSnackBar(
+                                parentContext,
+                                response['message'].toString(),
+                                bgColor: Colors.redAccent,
+                              );
                             }
                           } catch (e) {
                             nav.pop();
                             if (parentContext.mounted) {
-                              _showAdvSnackBar(parentContext, _getFriendlyErrorMsg(e), bgColor: Colors.redAccent);
+                              _showAdvSnackBar(
+                                parentContext,
+                                _getFriendlyErrorMsg(e),
+                                bgColor: Colors.redAccent,
+                              );
                             }
                           }
                         },
                   child: isProcessing
-                      ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(color: Colors.black87, strokeWidth: 2))
-                      : const Text('產生接收碼', style: TextStyle(color: Colors.black87, fontWeight: FontWeight.bold)),
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(
+                            color: Colors.black87,
+                            strokeWidth: 2,
+                          ),
+                        )
+                      : const Text(
+                          '產生接收碼',
+                          style: TextStyle(
+                            color: Colors.black87,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
                 ),
               ],
             ),
@@ -502,31 +712,46 @@ class DeviceAdvancedSettingsScreen extends StatelessWidget {
       ),
     );
 
-    // 🎯 等待退場動畫結束後再安全釋放控制器
     Future.delayed(const Duration(milliseconds: 350), emailController.dispose);
   }
 
-  void _showVerificationCodeDialog(BuildContext parentContext, String targetEmail, String code) {
+  void _showVerificationCodeDialog(
+    BuildContext parentContext,
+    String targetEmail,
+    String code,
+  ) {
     showDialog(
       context: parentContext,
       barrierDismissible: false,
-      builder: (context) => BackdropFilter(
+      builder: (BuildContext context) => BackdropFilter(
         filter: ImageFilter.blur(sigmaX: 10, sigmaY: 10),
         child: AlertDialog(
           backgroundColor: const Color(0xFF141B24).withValues(alpha: 0.94),
           elevation: 0,
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(20),
-            side: BorderSide(color: Colors.white.withValues(alpha: 0.18), width: 1.2),
+            side: BorderSide(
+              color: Colors.white.withValues(alpha: 0.18),
+              width: 1.2,
+            ),
           ),
-          title: const Text('移轉請求已建立', style: TextStyle(fontWeight: FontWeight.bold, color: _kAccentTeal)),
+          title: const Text(
+            '移轉請求已建立',
+            style: TextStyle(fontWeight: FontWeight.bold, color: _kAccentTeal),
+          ),
           content: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Text('請將以下代碼提供給 $targetEmail', style: const TextStyle(fontSize: 13, color: Colors.white70)),
+              Text(
+                '請將以下代碼提供給 $targetEmail',
+                style: const TextStyle(fontSize: 13, color: Colors.white70),
+              ),
               const SizedBox(height: 20),
               Container(
-                padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 24,
+                  vertical: 12,
+                ),
                 decoration: BoxDecoration(
                   color: _kAccentAmber.withValues(alpha: 0.15),
                   borderRadius: BorderRadius.circular(10),
@@ -534,13 +759,22 @@ class DeviceAdvancedSettingsScreen extends StatelessWidget {
                 ),
                 child: Text(
                   code,
-                  style: const TextStyle(fontSize: 38, fontWeight: FontWeight.bold, letterSpacing: 8, color: _kAccentAmber),
+                  style: const TextStyle(
+                    fontSize: 38,
+                    fontWeight: FontWeight.bold,
+                    letterSpacing: 8,
+                    color: _kAccentAmber,
+                  ),
                 ),
               ),
               const SizedBox(height: 20),
               const Text(
                 '對方必須在 24 小時內輸入此代碼，設備才會正式移轉。在對方接收前，您仍保有設備控制權。',
-                style: TextStyle(color: _kAccentRed, fontSize: 11.5, height: 1.5),
+                style: TextStyle(
+                  color: _kAccentRed,
+                  fontSize: 11.5,
+                  height: 1.5,
+                ),
               ),
             ],
           ),
@@ -548,11 +782,19 @@ class DeviceAdvancedSettingsScreen extends StatelessWidget {
             ElevatedButton(
               style: ElevatedButton.styleFrom(
                 backgroundColor: _kAccentTeal,
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(8),
+                ),
                 elevation: 0,
               ),
               onPressed: () => Navigator.of(context).pop(),
-              child: const Text('我知道了', style: TextStyle(color: Colors.black87, fontWeight: FontWeight.bold)),
+              child: const Text(
+                '我知道了',
+                style: TextStyle(
+                  color: Colors.black87,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
             ),
           ],
         ),
@@ -568,8 +810,8 @@ class DeviceAdvancedSettingsScreen extends StatelessWidget {
       context: parentContext,
       barrierDismissible: false,
       barrierColor: Colors.black.withValues(alpha: 0.55),
-      builder: (dialogContext) => StatefulBuilder(
-        builder: (stateContext, setState) {
+      builder: (BuildContext dialogContext) => StatefulBuilder(
+        builder: (BuildContext stateContext, StateSetter setState) {
           return BackdropFilter(
             filter: ImageFilter.blur(sigmaX: 10, sigmaY: 10),
             child: AlertDialog(
@@ -577,7 +819,10 @@ class DeviceAdvancedSettingsScreen extends StatelessWidget {
               elevation: 0,
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(20),
-                side: BorderSide(color: Colors.redAccent.withValues(alpha: 0.5), width: 1.5),
+                side: BorderSide(
+                  color: Colors.redAccent.withValues(alpha: 0.5),
+                  width: 1.5,
+                ),
               ),
               title: const Row(
                 children: [
@@ -586,7 +831,11 @@ class DeviceAdvancedSettingsScreen extends StatelessWidget {
                   Expanded(
                     child: Text(
                       '設備所有權強制移轉 (root 權限)',
-                      style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.bold, color: Colors.redAccent),
+                      style: TextStyle(
+                        fontSize: 14.5,
+                        fontWeight: FontWeight.bold,
+                        color: Colors.redAccent,
+                      ),
                     ),
                   ),
                 ],
@@ -596,7 +845,11 @@ class DeviceAdvancedSettingsScreen extends StatelessWidget {
                 children: [
                   const Text(
                     '警告：此操作將無條件立即轉移設備所有權，並清除所有分享紀錄。',
-                    style: TextStyle(fontSize: 12.5, color: Colors.white70, height: 1.5),
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      color: Colors.white70,
+                      height: 1.5,
+                    ),
                   ),
                   const SizedBox(height: 16),
                   TextField(
@@ -607,35 +860,50 @@ class DeviceAdvancedSettingsScreen extends StatelessWidget {
                     decoration: const InputDecoration(
                       labelText: '接收者帳號 (電子郵件)',
                       labelStyle: TextStyle(color: Colors.white54, fontSize: 13),
-                      enabledBorder: UnderlineInputBorder(borderSide: BorderSide(color: Colors.white24)),
-                      focusedBorder: UnderlineInputBorder(borderSide: BorderSide(color: Colors.redAccent)),
+                      enabledBorder: UnderlineInputBorder(
+                        borderSide: BorderSide(color: Colors.white24),
+                      ),
+                      focusedBorder: UnderlineInputBorder(
+                        borderSide: BorderSide(color: Colors.redAccent),
+                      ),
                     ),
                   ),
                 ],
               ),
               actions: [
                 TextButton(
-                  onPressed: isProcessing ? null : () => Navigator.pop(dialogContext),
-                  child: const Text('取消', style: TextStyle(color: Colors.white54)),
+                  onPressed: isProcessing
+                      ? null
+                      : () => Navigator.pop(dialogContext),
+                  child: const Text(
+                    '取消',
+                    style: TextStyle(color: Colors.white54),
+                  ),
                 ),
                 ElevatedButton(
                   style: ElevatedButton.styleFrom(
                     backgroundColor: Colors.redAccent,
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(8),
+                    ),
                     elevation: 0,
                   ),
                   onPressed: isProcessing
                       ? null
                       : () async {
-                          final String targetEmail = emailController.text.trim();
+                          final String targetEmail =
+                              emailController.text.trim();
                           if (targetEmail.isEmpty) return;
 
-                          final NavigatorState dialogNav = Navigator.of(dialogContext);
-                          final NavigatorState parentNav = Navigator.of(parentContext);
+                          final NavigatorState dialogNav =
+                              Navigator.of(dialogContext);
+                          final NavigatorState parentNav =
+                              Navigator.of(parentContext);
                           setState(() => isProcessing = true);
 
                           try {
-                            final response = await Supabase.instance.client.rpc(
+                            final dynamic response =
+                                await Supabase.instance.client.rpc(
                               'force_transfer_device_ownership',
                               params: {
                                 'p_device_id': int.tryParse(deviceDbId) ?? 0,
@@ -647,21 +915,45 @@ class DeviceAdvancedSettingsScreen extends StatelessWidget {
                             if (!parentContext.mounted) return;
 
                             if (response['success'] == true) {
-                              _showAdvSnackBar(parentContext, response['message'].toString());
+                              _showAdvSnackBar(
+                                parentContext,
+                                response['message'].toString(),
+                              );
                               parentNav.popUntil((route) => route.isFirst);
                             } else {
-                              _showAdvSnackBar(parentContext, response['message'].toString(), bgColor: Colors.redAccent);
+                              _showAdvSnackBar(
+                                parentContext,
+                                response['message'].toString(),
+                                bgColor: Colors.redAccent,
+                              );
                             }
                           } catch (e) {
                             dialogNav.pop();
                             if (parentContext.mounted) {
-                              _showAdvSnackBar(parentContext, _getFriendlyErrorMsg(e), bgColor: Colors.redAccent);
+                              _showAdvSnackBar(
+                                parentContext,
+                                _getFriendlyErrorMsg(e),
+                                bgColor: Colors.redAccent,
+                              );
                             }
                           }
                         },
                   child: isProcessing
-                      ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2))
-                      : const Text('強制移轉', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(
+                            color: Colors.white,
+                            strokeWidth: 2,
+                          ),
+                        )
+                      : const Text(
+                          '強制移轉',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
                 ),
               ],
             ),
@@ -670,7 +962,6 @@ class DeviceAdvancedSettingsScreen extends StatelessWidget {
       ),
     );
 
-    // 🎯 等待退場動畫結束後再安全釋放控制器
     Future.delayed(const Duration(milliseconds: 350), emailController.dispose);
   }
 
@@ -707,7 +998,10 @@ class DeviceAdvancedSettingsScreen extends StatelessWidget {
                 borderRadius: BorderRadius.circular(16),
                 onTap: onTap,
                 child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 14,
+                  ),
                   child: Row(
                     children: [
                       Container(
@@ -716,7 +1010,9 @@ class DeviceAdvancedSettingsScreen extends StatelessWidget {
                         decoration: BoxDecoration(
                           color: iconColor.withValues(alpha: 0.15),
                           borderRadius: BorderRadius.circular(12),
-                          border: Border.all(color: iconColor.withValues(alpha: 0.30)),
+                          border: Border.all(
+                            color: iconColor.withValues(alpha: 0.30),
+                          ),
                         ),
                         child: Icon(icon, color: iconColor, size: 20),
                       ),
@@ -730,11 +1026,19 @@ class DeviceAdvancedSettingsScreen extends StatelessWidget {
                               style: TextStyle(
                                 fontSize: 14,
                                 fontWeight: FontWeight.bold,
-                                color: isDanger ? const Color(0xFFFCA5A5) : Colors.white,
+                                color: isDanger
+                                    ? const Color(0xFFFCA5A5)
+                                    : Colors.white,
                               ),
                             ),
                             const SizedBox(height: 3),
-                            Text(subtitle, style: const TextStyle(fontSize: 11, color: Colors.white54)),
+                            Text(
+                              subtitle,
+                              style: const TextStyle(
+                                fontSize: 11,
+                                color: Colors.white54,
+                              ),
+                            ),
                           ],
                         ),
                       ),
@@ -786,7 +1090,10 @@ class DeviceAdvancedSettingsScreen extends StatelessWidget {
               SafeArea(
                 bottom: false,
                 child: ListView(
-                  padding: const EdgeInsets.symmetric(horizontal: 20.0, vertical: 16.0),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 20.0,
+                    vertical: 16.0,
+                  ),
                   children: [
                     _buildGlassTile(
                       context: context,
@@ -796,7 +1103,11 @@ class DeviceAdvancedSettingsScreen extends StatelessWidget {
                       subtitle: '設定充電電流與充放電截止電量',
                       onTap: () {
                         if (!isRootOrOwner) {
-                          _showAdvSnackBar(context, '權限不足，無法執行此功能', bgColor: Colors.orange.shade800);
+                          _showAdvSnackBar(
+                            context,
+                            '權限不足，無法執行此功能',
+                            bgColor: Colors.orange.shade800,
+                          );
                           return;
                         }
                         Navigator.push(
@@ -826,7 +1137,11 @@ class DeviceAdvancedSettingsScreen extends StatelessWidget {
                       subtitle: '設備所有權移轉至其他使用者',
                       onTap: () {
                         if (!isRootOrOwner) {
-                          _showAdvSnackBar(context, '權限不足，無法執行此功能', bgColor: Colors.orange.shade800);
+                          _showAdvSnackBar(
+                            context,
+                            '權限不足，無法執行此功能',
+                            bgColor: Colors.orange.shade800,
+                          );
                           return;
                         }
                         _promptTransferDevice(context);
@@ -835,9 +1150,29 @@ class DeviceAdvancedSettingsScreen extends StatelessWidget {
                     if (isRoot) ...[
                       Padding(
                         padding: const EdgeInsets.symmetric(vertical: 8),
-                        child: Divider(color: Colors.white.withValues(alpha: 0.10), height: 1),
+                        child: Divider(
+                          color: Colors.white.withValues(alpha: 0.10),
+                          height: 1,
+                        ),
                       ),
                       const SizedBox(height: 8),
+                      _buildGlassTile(
+                        context: context,
+                        icon: Icons.hub_rounded,
+                        iconColor: const Color(0xFF38BDF8),
+                        title: 'DTU連線狀態(root權限)',
+                        subtitle: '檢視DTU連線狀態與心跳訊號',
+                        onTap: () {
+                          Navigator.push(
+                            context,
+                            MaterialPageRoute(
+                              builder: (_) => DtuConnectionStatusScreen(
+                                initialSearchSn: inverterSn,
+                              ),
+                            ),
+                          );
+                        },
+                      ),
                       _buildGlassTile(
                         context: context,
                         icon: Icons.gavel_rounded,
@@ -886,8 +1221,13 @@ class SystemAdvancedSettingsScreen extends StatelessWidget {
               Container(
                 decoration: _obsidianCardDecoration(radius: 16),
                 child: ListTile(
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-                  contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(16),
+                  ),
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 6,
+                  ),
                   leading: Container(
                     width: 40,
                     height: 40,
@@ -895,13 +1235,85 @@ class SystemAdvancedSettingsScreen extends StatelessWidget {
                       color: _kAccentTeal.withValues(alpha: 0.15),
                       borderRadius: BorderRadius.circular(12),
                     ),
-                    child: const Icon(Icons.admin_panel_settings_rounded, color: _kAccentTeal),
+                    child: const Icon(
+                      Icons.admin_panel_settings_rounded,
+                      color: _kAccentTeal,
+                    ),
                   ),
-                  title: const Text('管理員權限設定', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Colors.white)),
-                  subtitle: const Text('指派或撤銷系統管理員身分', style: TextStyle(fontSize: 12, color: Colors.white54)),
-                  trailing: const Icon(Icons.arrow_forward_ios_rounded, size: 14, color: Colors.white38),
+                  title: const Text(
+                    '管理員權限設定',
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.bold,
+                      color: Colors.white,
+                    ),
+                  ),
+                  subtitle: const Text(
+                    '指派或撤銷系統管理員身分',
+                    style: TextStyle(fontSize: 12, color: Colors.white54),
+                  ),
+                  trailing: const Icon(
+                    Icons.arrow_forward_ios_rounded,
+                    size: 14,
+                    color: Colors.white38,
+                  ),
                   onTap: () {
-                    Navigator.push(context, MaterialPageRoute(builder: (_) => const AdminPromotionScreen()));
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => const AdminPromotionScreen(),
+                      ),
+                    );
+                  },
+                ),
+              ),
+              const SizedBox(height: 12),
+              Container(
+                decoration: _obsidianCardDecoration(radius: 16),
+                child: ListTile(
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(16),
+                  ),
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 6,
+                  ),
+                  leading: Container(
+                    width: 40,
+                    height: 40,
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF38BDF8).withValues(alpha: 0.15),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: const Icon(
+                      Icons.hub_rounded,
+                      color: Color(0xFF38BDF8),
+                    ),
+                  ),
+                  title: const Text(
+                    'DTU連線狀態',
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.bold,
+                      color: Colors.white,
+                    ),
+                  ),
+                  subtitle: const Text(
+                    '檢視所有DTU連線狀態與心跳訊號',
+                    style: TextStyle(fontSize: 12, color: Colors.white54),
+                  ),
+                  trailing: const Icon(
+                    Icons.arrow_forward_ios_rounded,
+                    size: 14,
+                    color: Colors.white38,
+                  ),
+                  onTap: () {
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => const DtuConnectionStatusScreen(),
+                      ),
+                    );
                   },
                 ),
               ),
@@ -919,15 +1331,23 @@ class SystemAdvancedSettingsScreen extends StatelessWidget {
 class BatteryParameterSettingsScreen extends StatefulWidget {
   final String deviceDbId;
   final String inverterSn;
-  const BatteryParameterSettingsScreen({super.key, required this.deviceDbId, required this.inverterSn});
+  const BatteryParameterSettingsScreen({
+    super.key,
+    required this.deviceDbId,
+    required this.inverterSn,
+  });
 
   @override
-  State<BatteryParameterSettingsScreen> createState() => _BatteryParameterSettingsScreenState();
+  State<BatteryParameterSettingsScreen> createState() =>
+      _BatteryParameterSettingsScreenState();
 }
 
-class _BatteryParameterSettingsScreenState extends State<BatteryParameterSettingsScreen> with WidgetsBindingObserver {
+class _BatteryParameterSettingsScreenState
+    extends State<BatteryParameterSettingsScreen>
+    with WidgetsBindingObserver {
   static final RegExp _batsHeaderRegex = RegExp(r'\^D(092|102)');
   static final RegExp _leadingDigitsRegex = RegExp(r'^\d+');
+  static const int _kSocStep = 5;
 
   bool _isLoading = true;
   bool _isConnectingMqtt = false;
@@ -939,10 +1359,10 @@ class _BatteryParameterSettingsScreenState extends State<BatteryParameterSetting
   StreamSubscription<ConnectivityList>? _connectivitySubscription;
 
   int? _maxAcChargeCurrent;
-  int? _offGridDischargeSoc;
-  int? _offGridRecoverySoc;
-  int? _onGridDischargeSoc;
-  int? _onGridRecoverySoc;
+  int? _offGridDischargeSoc; // 1. 無市電 - 截止放電電量 (0 ~ 80%, 有效上限 75%)
+  int? _offGridRecoverySoc;  // 2. 無市電 - 重新放電電量 (10 ~ 80%, > 1.)
+  int? _onGridDischargeSoc;  // 3. 有市電 - 截止放電電量 (5 ~ 95%, >= 2.)
+  int? _onGridRecoverySoc;   // 4. 有市電 - 重新放電電量 (10 ~ 100%, > 3.)
   int? _acCouplingOffSoc;
   int? _acCouplingOnSoc;
 
@@ -952,14 +1372,20 @@ class _BatteryParameterSettingsScreenState extends State<BatteryParameterSetting
     WidgetsBinding.instance.addObserver(this);
     _setupDirectMqtt();
 
-    _connectivitySubscription = Connectivity().onConnectivityChanged.listen((ConnectivityList result) {
+    _connectivitySubscription = Connectivity().onConnectivityChanged.listen((
+      ConnectivityList result,
+    ) {
       final bool hasNetwork = !result.contains(ConnectivityResult.none);
 
       if (!hasNetwork && _isOnline) {
         _isOnline = false;
         _teardownMqtt();
         if (mounted) {
-          _showAdvSnackBar(context, '網路連線中斷，暫停讀取', bgColor: Colors.orange.shade800);
+          _showAdvSnackBar(
+            context,
+            '網路連線中斷，暫停讀取',
+            bgColor: Colors.orange.shade800,
+          );
         }
       } else if (hasNetwork && !_isOnline) {
         _isOnline = true;
@@ -985,7 +1411,8 @@ class _BatteryParameterSettingsScreenState extends State<BatteryParameterSetting
       Future.delayed(const Duration(seconds: 2), () {
         if (mounted && _isOnline) _setupDirectMqtt();
       });
-    } else if (state == AppLifecycleState.paused || state == AppLifecycleState.inactive) {
+    } else if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive) {
       _teardownMqtt();
     }
   }
@@ -1003,18 +1430,20 @@ class _BatteryParameterSettingsScreenState extends State<BatteryParameterSetting
     _teardownMqtt();
     _isConnectingMqtt = true;
 
-    final String clientId = 'flutter_app_${DateTime.now().millisecondsSinceEpoch}';
-    final MqttServerClient client = MqttServerClient.withPort(
-      'vb6a817a.ala.eu-central-1.emqxsl.com',
-      clientId,
-      8883,
-    )
-      ..secure = true
-      ..logging(on: false)
-      ..connectionMessage = MqttConnectMessage()
-          .authenticateAs('FTESS', '84268760')
-          .withClientIdentifier(clientId)
-          .startClean();
+    final String clientId =
+        'flutter_app_${DateTime.now().millisecondsSinceEpoch}';
+    final MqttServerClient client =
+        MqttServerClient.withPort(
+            'vb6a817a.ala.eu-central-1.emqxsl.com',
+            clientId,
+            8883,
+          )
+          ..secure = true
+          ..logging(on: false)
+          ..connectionMessage = MqttConnectMessage()
+              .authenticateAs('FTESS', '84268760')
+              .withClientIdentifier(clientId)
+              .startClean();
 
     _mqttClient = client;
 
@@ -1026,13 +1455,18 @@ class _BatteryParameterSettingsScreenState extends State<BatteryParameterSetting
       }
 
       if (client.connectionStatus?.state == MqttConnectionState.connected) {
-        client.subscribe('inverter/telemetry/${widget.inverterSn}', MqttQos.atMostOnce);
+        client.subscribe(
+          'inverter/telemetry/${widget.inverterSn}',
+          MqttQos.atMostOnce,
+        );
         _queryDeviceSettings();
 
         _mqttUpdatesSub = client.updates?.listen((MqttMsgBatch c) {
           if (c.isEmpty || c[0].payload is! MqttPublishMessage) return;
           final MqttPublishMessage recMess = c[0].payload as MqttPublishMessage;
-          final String payloadString = String.fromCharCodes(recMess.payload.message);
+          final String payloadString = String.fromCharCodes(
+            recMess.payload.message,
+          );
 
           final RegExpMatch? match = _batsHeaderRegex.firstMatch(payloadString);
           if (match != null) {
@@ -1055,10 +1489,19 @@ class _BatteryParameterSettingsScreenState extends State<BatteryParameterSetting
     try {
       await Supabase.instance.client.functions.invoke(
         'send-device-command',
-        body: {'sn': widget.inverterSn, 'commands': ['^P005BATS\r']},
+        body: {
+          'sn': widget.inverterSn,
+          'commands': ['^P005BATS\r'],
+        },
       );
     } catch (e) {
-      if (mounted) _showAdvSnackBar(context, _getFriendlyErrorMsg(e), bgColor: Colors.redAccent);
+      if (mounted) {
+        _showAdvSnackBar(
+          context,
+          _getFriendlyErrorMsg(e),
+          bgColor: Colors.redAccent,
+        );
+      }
     } finally {
       Future.delayed(const Duration(seconds: 4), () {
         if (mounted && _isLoading) setState(() => _isLoading = false);
@@ -1078,7 +1521,9 @@ class _BatteryParameterSettingsScreenState extends State<BatteryParameterSetting
         xxx = int.parse(parts[18]);
         yyy = int.parse(parts[19]);
         zzz = int.parse(parts[20]);
-        aaa = int.parse(_leadingDigitsRegex.firstMatch(parts[21])?.group(0) ?? '0');
+        aaa = int.parse(
+          _leadingDigitsRegex.firstMatch(parts[21])?.group(0) ?? '0',
+        );
       } else if (header == '^D102' && parts.length >= 25) {
         isDeviceB = true;
         vvvv = int.parse(parts[16]);
@@ -1113,12 +1558,122 @@ class _BatteryParameterSettingsScreenState extends State<BatteryParameterSetting
     }
   }
 
-  // 🛡️ 核心守門員：派發逆變器指令前，先透過 Supabase RLS 驗證當前帳號是否具備該設備的 UPDATE 寫入權限
+  // ==========================================
+  // 🎯 四條 SOC 滑桿全鏈路雙向連動引擎
+  //    嚴格維持物理保護鏈： [1.無市電截止] < [2.無市電重新] <= [3.有市電截止] < [4.有市電重新]
+  // ==========================================
+
+  // 拖曳「1. 無市電 - 截止放電電量」(0 ~ 80%, 因 2. 上限為 80% 且須 2 > 1，故 1. 有效上限為 75%)
+  void _onOffGridDischargeChanged(int val) {
+    final int v1 = val.clamp(0, 75);
+    setState(() {
+      _offGridDischargeSoc = v1;
+      // 規則 A：2. 無市電重新 > 1. 無市電截止 (至少 v1 + 5, 且最低 10%)
+      final int minV2 = (v1 + _kSocStep).clamp(10, 80);
+      if (_offGridRecoverySoc != null && _offGridRecoverySoc! < minV2) {
+        _offGridRecoverySoc = minV2;
+      }
+      final int currentV2 = _offGridRecoverySoc ?? minV2;
+
+      // 規則 B：3. 有市電截止 >= 2. 無市電重新
+      if (_onGridDischargeSoc != null && _onGridDischargeSoc! < currentV2) {
+        _onGridDischargeSoc = currentV2.clamp(5, 95);
+      }
+      final int currentV3 = _onGridDischargeSoc ?? currentV2;
+
+      // 規則 C：4. 有市電重新 > 3. 有市電截止 (至少 v3 + 5)
+      final int minV4 = (currentV3 + _kSocStep).clamp(15, 100);
+      if (_onGridRecoverySoc != null && _onGridRecoverySoc! < minV4) {
+        _onGridRecoverySoc = minV4;
+      }
+    });
+  }
+
+  // 拖曳「2. 無市電 - 重新放電電量」(10 ~ 80%)
+  void _onOffGridRecoveryChanged(int val) {
+    final int v2 = val.clamp(10, 80);
+    setState(() {
+      _offGridRecoverySoc = v2;
+      // 往下連動：確保 1. 無市電截止 < 2. 無市電重新 (最大為 v2 - 5)
+      final int maxV1 = (v2 - _kSocStep).clamp(0, 75);
+      if (_offGridDischargeSoc != null && _offGridDischargeSoc! > maxV1) {
+        _offGridDischargeSoc = maxV1;
+      }
+
+      // 往上連動：確保 3. 有市電截止 >= 2. 無市電重新
+      if (_onGridDischargeSoc != null && _onGridDischargeSoc! < v2) {
+        _onGridDischargeSoc = v2.clamp(5, 95);
+      }
+      final int currentV3 = _onGridDischargeSoc ?? v2;
+
+      // 往上連動：確保 4. 有市電重新 > 3. 有市電截止
+      final int minV4 = (currentV3 + _kSocStep).clamp(15, 100);
+      if (_onGridRecoverySoc != null && _onGridRecoverySoc! < minV4) {
+        _onGridRecoverySoc = minV4;
+      }
+    });
+  }
+
+  // 拖曳「3. 有市電 - 截止放電電量」(軌道 5 ~ 95%；因 2. 最低為 10% 且須 3 >= 2，有效範圍為 10 ~ 95%)
+  void _onOnGridDischargeChanged(int val) {
+    final int v3 = (_offGridRecoverySoc != null)
+        ? val.clamp(10, 95)
+        : val.clamp(5, 95);
+    setState(() {
+      _onGridDischargeSoc = v3;
+      // 往上連動：確保 4. 有市電重新 > 3. 有市電截止 (至少 v3 + 5)
+      final int minV4 = (v3 + _kSocStep).clamp(15, 100);
+      if (_onGridRecoverySoc != null && _onGridRecoverySoc! < minV4) {
+        _onGridRecoverySoc = minV4;
+      }
+
+      // 往下連動：確保 2. 無市電重新 <= 3. 有市電截止
+      if (_offGridRecoverySoc != null && _offGridRecoverySoc! > v3) {
+        _offGridRecoverySoc = v3.clamp(10, 80);
+      }
+      final int currentV2 = _offGridRecoverySoc ?? v3.clamp(10, 80);
+
+      // 往下連動：確保 1. 無市電截止 < 2. 無市電重新
+      final int maxV1 = (currentV2 - _kSocStep).clamp(0, 75);
+      if (_offGridDischargeSoc != null && _offGridDischargeSoc! > maxV1) {
+        _offGridDischargeSoc = maxV1;
+      }
+    });
+  }
+
+  // 拖曳「4. 有市電 - 重新放電電量」(軌道 10 ~ 100%；因 3 >= 10% 且須 4 > 3，有效範圍為 15 ~ 100%)
+  void _onOnGridRecoveryChanged(int val) {
+    final int minAllowedV4 = (_offGridRecoverySoc != null) ? 15 : 10;
+    final int v4 = val.clamp(minAllowedV4, 100);
+    setState(() {
+      _onGridRecoverySoc = v4;
+      // 往下連動：確保 3. 有市電截止 < 4. 有市電重新 (最大為 v4 - 5)
+      final int maxV3 = (v4 - _kSocStep).clamp(5, 95);
+      if (_onGridDischargeSoc != null && _onGridDischargeSoc! > maxV3) {
+        _onGridDischargeSoc = maxV3;
+      }
+      final int currentV3 = _onGridDischargeSoc ?? maxV3;
+
+      // 往下連動：確保 2. 無市電重新 <= 3. 有市電截止
+      if (_offGridRecoverySoc != null && _offGridRecoverySoc! > currentV3) {
+        _offGridRecoverySoc = currentV3.clamp(10, 80);
+      }
+      final int currentV2 = _offGridRecoverySoc ?? currentV3.clamp(10, 80);
+
+      // 往下連動：確保 1. 無市電截止 < 2. 無市電重新
+      final int maxV1 = (currentV2 - _kSocStep).clamp(0, 75);
+      if (_offGridDischargeSoc != null && _offGridDischargeSoc! > maxV1) {
+        _offGridDischargeSoc = maxV1;
+      }
+    });
+  }
+
+  // 🛡️ 核心守門員：派發逆變器指令前，先透過 Supabase RLS 驗證當前帳號是否具備寫入權限
   Future<String> _verifyDeviceWriteAccessAndGetSn() async {
     if (widget.deviceDbId.isEmpty) throw Exception('RLS_BLOCKED');
 
     final SupabaseClient supabase = Supabase.instance.client;
-    final current = await supabase
+    final Map<String, dynamic>? current = await supabase
         .from('devices')
         .select('sn')
         .eq('id', widget.deviceDbId)
@@ -1128,8 +1683,7 @@ class _BatteryParameterSettingsScreenState extends State<BatteryParameterSetting
     final String dbSn = (current['sn'] ?? '').toString();
     if (dbSn.isEmpty) throw Exception('DEVICE_CMD_FAILED');
 
-    // 執行無副作用的原值寫入測試，若被資料庫 RLS 擋下則 updated 為空陣列，立即中斷不發送硬體指令！
-    final List updated = await supabase
+    final List<dynamic> updated = await supabase
         .from('devices')
         .update({'sn': dbSn})
         .eq('id', widget.deviceDbId)
@@ -1143,30 +1697,47 @@ class _BatteryParameterSettingsScreenState extends State<BatteryParameterSetting
 
   Future<void> _sendAcChargeCurrent() async {
     if (_maxAcChargeCurrent == null) {
-      _showAdvSnackBar(context, '尚未讀取完成，請稍候...', bgColor: Colors.orange.shade800);
+      _showAdvSnackBar(
+        context,
+        '尚未讀取完成，請稍候...',
+        bgColor: Colors.orange.shade800,
+      );
       return;
     }
 
     setState(() => _isLoading = true);
     try {
-      // 1. 先驗證資料庫寫入授權，未通過直接拋出例外中斷
       final String verifiedSn = await _verifyDeviceWriteAccessAndGetSn();
 
-      // 2. 授權通過後才實際派發充電電流指令給逆變器
-      final String currentStr = (_maxAcChargeCurrent! * 10).toString().padLeft(4, '0');
-      final response = await Supabase.instance.client.functions.invoke(
-        'send-device-command',
-        body: {'sn': verifiedSn, 'commands': ['^S011MUCHGC$currentStr\r']},
-      );
+      final String currentStr = (_maxAcChargeCurrent! * 10)
+          .toString()
+          .padLeft(4, '0');
+      final FunctionResponse response = await Supabase.instance.client.functions
+          .invoke(
+            'send-device-command',
+            body: {
+              'sn': verifiedSn,
+              'commands': ['^S011MUCHGC$currentStr\r'],
+            },
+          );
 
       if (response.status != 200) {
         throw Exception('DEVICE_CMD_FAILED');
       }
 
-      await logUserAction('更改電池參數', details: '將設備 $verifiedSn 的最大充電電流設為 $_maxAcChargeCurrent A');
+      await logUserAction(
+        '更改電池參數',
+        details: '將設備 $verifiedSn 的最大充電電流設為 $_maxAcChargeCurrent A',
+      );
       if (mounted) _showAdvSnackBar(context, '充電電流設定已發送');
     } catch (e) {
-      if (mounted) _showAdvSnackBar(context, _getFriendlyErrorMsg(e), bgColor: Colors.redAccent);
+      if (mounted) {
+        _showAdvSnackBar(
+          context,
+          _getFriendlyErrorMsg(e),
+          bgColor: Colors.redAccent,
+        );
+      }
     } finally {
       if (mounted) setState(() => _isLoading = false);
     }
@@ -1177,21 +1748,58 @@ class _BatteryParameterSettingsScreenState extends State<BatteryParameterSetting
         _offGridRecoverySoc == null ||
         _onGridDischargeSoc == null ||
         _onGridRecoverySoc == null) {
-      _showAdvSnackBar(context, '請先等待讀取或設定所有參數', bgColor: Colors.orange.shade800);
+      _showAdvSnackBar(
+        context,
+        '請先等待讀取或設定所有參數',
+        bgColor: Colors.orange.shade800,
+      );
+      return;
+    }
+
+    // 🛡️ 送出前硬性驗證三條物理邏輯（防止設備初始舊參數違規被直接送出）
+    if (_offGridRecoverySoc! <= _offGridDischargeSoc!) {
+      _showAdvSnackBar(
+        context,
+        '設定無效：無市電「重新放電電量(${_offGridRecoverySoc!}%)」須大於「截止放電電量(${_offGridDischargeSoc!}%)」！',
+        bgColor: Colors.redAccent,
+        durationMs: 3200,
+      );
+      return;
+    }
+
+    if (_onGridDischargeSoc! < _offGridRecoverySoc!) {
+      _showAdvSnackBar(
+        context,
+        '設定無效：有市電「截止放電電量(${_onGridDischargeSoc!}%)」須大於或等於無市電「重新放電電量(${_offGridRecoverySoc!}%)」，避免市電中斷時輸出中斷！',
+        bgColor: Colors.redAccent,
+        durationMs: 3500,
+      );
+      return;
+    }
+
+    if (_onGridRecoverySoc! <= _onGridDischargeSoc!) {
+      _showAdvSnackBar(
+        context,
+        '設定無效：有市電「重新放電電量(${_onGridRecoverySoc!}%)」須大於「截止放電電量(${_onGridDischargeSoc!}%)」！',
+        bgColor: Colors.redAccent,
+        durationMs: 3200,
+      );
       return;
     }
 
     if (_isProductB && (_acCouplingOffSoc == null || _acCouplingOnSoc == null)) {
-      _showAdvSnackBar(context, '設備尚未完成 AC Coupling 參數讀取，請稍候重試', bgColor: Colors.orange.shade800);
+      _showAdvSnackBar(
+        context,
+        '設備尚未完成 AC Coupling 參數讀取，請稍候重試',
+        bgColor: Colors.orange.shade800,
+      );
       return;
     }
 
     setState(() => _isLoading = true);
     try {
-      // 1. 先驗證資料庫寫入授權，未通過直接拋出例外中斷
       final String verifiedSn = await _verifyDeviceWriteAccessAndGetSn();
 
-      // 2. 授權通過後才實際派發 SOC 截止/恢復電量指令給逆變器
       final String aaaStr = _offGridDischargeSoc!.toString().padLeft(3, '0');
       final String bbbStr = _offGridRecoverySoc!.toString().padLeft(3, '0');
       final String cccStr = _onGridDischargeSoc!.toString().padLeft(3, '0');
@@ -1201,25 +1809,42 @@ class _BatteryParameterSettingsScreenState extends State<BatteryParameterSetting
           ? '^S029BATDS$aaaStr,$bbbStr,$cccStr,$dddStr,${_acCouplingOffSoc!.toString().padLeft(3, '0')},${_acCouplingOnSoc!.toString().padLeft(3, '0')}\r'
           : '^S021BATDS$aaaStr,$bbbStr,$cccStr,$dddStr\r';
 
-      final response = await Supabase.instance.client.functions.invoke(
-        'send-device-command',
-        body: {'sn': verifiedSn, 'commands': [cmd]},
-      );
+      final FunctionResponse response = await Supabase.instance.client.functions
+          .invoke(
+            'send-device-command',
+            body: {
+              'sn': verifiedSn,
+              'commands': [cmd],
+            },
+          );
 
       if (response.status != 200) {
         throw Exception('DEVICE_CMD_FAILED');
       }
 
-      await logUserAction('更改電池參數', details: '針對設備 $verifiedSn 執行了電池電量設定變更');
+      await logUserAction(
+        '更改電池參數',
+        details:
+            '針對設備 $verifiedSn 更新 SOC 參數 (離網:$_offGridDischargeSoc%/$_offGridRecoverySoc%, 併網:$_onGridDischargeSoc%/$_onGridRecoverySoc%)',
+      );
       if (mounted) _showAdvSnackBar(context, '電池電量設定已發送');
     } catch (e) {
-      if (mounted) _showAdvSnackBar(context, _getFriendlyErrorMsg(e), bgColor: Colors.redAccent);
+      if (mounted) {
+        _showAdvSnackBar(
+          context,
+          _getFriendlyErrorMsg(e),
+          bgColor: Colors.redAccent,
+        );
+      }
     } finally {
       if (mounted) setState(() => _isLoading = false);
     }
   }
 
-  Widget _buildSendButton({required String label, required VoidCallback onPressed}) {
+  Widget _buildSendButton({
+    required String label,
+    required VoidCallback onPressed,
+  }) {
     return SizedBox(
       height: 46,
       width: double.infinity,
@@ -1228,10 +1853,15 @@ class _BatteryParameterSettingsScreenState extends State<BatteryParameterSetting
           backgroundColor: _kPrimaryBtnTeal,
           foregroundColor: Colors.white,
           elevation: 0,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
+          ),
         ),
         onPressed: onPressed,
-        child: Text(label, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14.5)),
+        child: Text(
+          label,
+          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14.5),
+        ),
       ),
     );
   }
@@ -1248,17 +1878,32 @@ class _BatteryParameterSettingsScreenState extends State<BatteryParameterSetting
     required String Function(int) rightLabelBuilder,
     Color activeColor = _kAccentTeal,
   }) {
-    final int safeValue = (value != null && value >= min && value <= max) ? value : min;
+    final int safeValue =
+        (value != null && value >= min && value <= max) ? value : min;
 
     return Padding(
       padding: const EdgeInsets.only(bottom: 24.0),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(title, style: const TextStyle(fontSize: 14.5, color: Colors.white, fontWeight: FontWeight.bold)),
+          Text(
+            title,
+            style: const TextStyle(
+              fontSize: 14.5,
+              color: Colors.white,
+              fontWeight: FontWeight.bold,
+            ),
+          ),
           if (subtitle != null) ...[
             const SizedBox(height: 4),
-            Text(subtitle, style: const TextStyle(fontSize: 12, color: Colors.white54)),
+            Text(
+              subtitle,
+              style: const TextStyle(
+                fontSize: 12,
+                color: Colors.white54,
+                height: 1.35,
+              ),
+            ),
           ],
           const SizedBox(height: 14),
           Row(
@@ -1266,11 +1911,19 @@ class _BatteryParameterSettingsScreenState extends State<BatteryParameterSetting
             children: [
               Text(
                 value != null ? leftLabelBuilder(value) : '--',
-                style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.bold, color: activeColor),
+                style: TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.bold,
+                  color: activeColor,
+                ),
               ),
               Text(
                 value != null ? rightLabelBuilder(value) : '',
-                style: const TextStyle(fontSize: 12.5, color: Colors.white60, fontWeight: FontWeight.w600),
+                style: const TextStyle(
+                  fontSize: 12.5,
+                  color: Colors.white60,
+                  fontWeight: FontWeight.w600,
+                ),
               ),
             ],
           ),
@@ -1317,12 +1970,26 @@ class _BatteryParameterSettingsScreenState extends State<BatteryParameterSetting
                       children: [
                         const Row(
                           children: [
-                            Icon(Icons.bolt_rounded, color: _kAccentTeal, size: 18),
+                            Icon(
+                              Icons.bolt_rounded,
+                              color: _kAccentTeal,
+                              size: 18,
+                            ),
                             SizedBox(width: 6),
-                            Text('充電設定', style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: _kAccentTeal)),
+                            Text(
+                              '充電設定',
+                              style: TextStyle(
+                                fontSize: 15,
+                                fontWeight: FontWeight.bold,
+                                color: _kAccentTeal,
+                              ),
+                            ),
                           ],
                         ),
-                        Divider(color: Colors.white.withValues(alpha: 0.08), height: 28),
+                        Divider(
+                          color: Colors.white.withValues(alpha: 0.08),
+                          height: 28,
+                        ),
                         _buildPowerwallSlider(
                           title: '最大市電充電電流',
                           value: _maxAcChargeCurrent,
@@ -1330,17 +1997,21 @@ class _BatteryParameterSettingsScreenState extends State<BatteryParameterSetting
                           max: 100,
                           step: 10,
                           activeColor: _kAccentTeal,
-                          onChanged: (v) => setState(() => _maxAcChargeCurrent = v),
-                          leftLabelBuilder: (v) => '$v A',
+                          onChanged: (int v) =>
+                              setState(() => _maxAcChargeCurrent = v),
+                          leftLabelBuilder: (int v) => '$v A',
                           rightLabelBuilder: (_) => '100 A (Max.)',
                         ),
-                        _buildSendButton(label: '設定', onPressed: _sendAcChargeCurrent),
+                        _buildSendButton(
+                          label: '設定',
+                          onPressed: _sendAcChargeCurrent,
+                        ),
                       ],
                     ),
                   ),
                   const SizedBox(height: 20),
 
-                  // 卡片 2：電池電量相關設定
+                  // 卡片 2：電池電量相關設定 (含全鏈路防呆保護)
                   Container(
                     decoration: _obsidianCardDecoration(radius: 16),
                     padding: const EdgeInsets.all(20.0),
@@ -1349,82 +2020,167 @@ class _BatteryParameterSettingsScreenState extends State<BatteryParameterSetting
                       children: [
                         const Row(
                           children: [
-                            Icon(Icons.battery_saver_rounded, color: _kAccentTeal, size: 18),
+                            Icon(
+                              Icons.battery_saver_rounded,
+                              color: _kAccentTeal,
+                              size: 18,
+                            ),
                             SizedBox(width: 6),
-                            Text('電池電量相關設定', style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: _kAccentTeal)),
+                            Text(
+                              '電池電量相關設定',
+                              style: TextStyle(
+                                fontSize: 15,
+                                fontWeight: FontWeight.bold,
+                                color: _kAccentTeal,
+                              ),
+                            ),
                           ],
                         ),
-                        Divider(color: Colors.white.withValues(alpha: 0.08), height: 28),
+                        const SizedBox(height: 14),
+
+                        // 🎯 邏輯關係總覽提示卡
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 10,
+                          ),
+                          decoration: BoxDecoration(
+                            color: _kAccentTeal.withValues(alpha: 0.09),
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(
+                              color: _kAccentTeal.withValues(alpha: 0.28),
+                            ),
+                          ),
+                          child: const Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Icon(
+                                Icons.shield_outlined,
+                                size: 16,
+                                color: _kAccentTeal,
+                              ),
+                              SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  '貼心提醒：\n'
+                                  '- 各模式之「重新放電電量」需 >「截止放電電量」。\n'
+                                  '- 有市電狀態「截止放電電量」需 ≥ 無市電狀態「重新放電電量」，避免停電切換瞬間發生輸出中斷。',
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    color: Colors.white70,
+                                    height: 1.48,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+
+                        Divider(
+                          color: Colors.white.withValues(alpha: 0.08),
+                          height: 28,
+                        ),
                         const Row(
                           children: [
-                            Icon(Icons.power_off_rounded, size: 18, color: _kAccentBlue),
+                            Icon(
+                              Icons.power_off_rounded,
+                              size: 18,
+                              color: _kAccentBlue,
+                            ),
                             SizedBox(width: 8),
-                            Text('無市電 (Off-Grid) 狀態', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: _kAccentBlue)),
+                            Text(
+                              '無市電 (Off-Grid) 狀態',
+                              style: TextStyle(
+                                fontSize: 14,
+                                fontWeight: FontWeight.bold,
+                                color: _kAccentBlue,
+                              ),
+                            ),
                           ],
                         ),
-                        const SizedBox(height: 20),
+                        const SizedBox(height: 18),
                         _buildPowerwallSlider(
-                          title: '電池截止放電電量',
-                          subtitle: '市電停電時，電池停止放電的保護電量下限',
+                          title: '1. 電池截止放電電量',
+                          subtitle: '市電停電時，電池停止放電的最低電量',
                           value: _offGridDischargeSoc,
                           min: 0,
                           max: 80,
-                          step: 5,
+                          step: _kSocStep,
                           activeColor: _kAccentBlue,
-                          onChanged: (v) => setState(() => _offGridDischargeSoc = v),
-                          leftLabelBuilder: (v) => '$v% 放電截止電量',
-                          rightLabelBuilder: (v) => '${100 - v}% 可用電量',
+                          onChanged: _onOffGridDischargeChanged,
+                          leftLabelBuilder: (int v) => '$v% 放電截止電量',
+                          rightLabelBuilder: (int v) => '${100 - v}% 可用電量',
                         ),
                         _buildPowerwallSlider(
-                          title: '電池重新放電電量',
+                          title: '2. 電池重新放電電量',
                           subtitle: '市電停電時，允許恢復放電的最低電量門檻',
                           value: _offGridRecoverySoc,
                           min: 10,
                           max: 80,
-                          step: 5,
+                          step: _kSocStep,
                           activeColor: _kAccentBlue,
-                          onChanged: (v) => setState(() => _offGridRecoverySoc = v),
-                          leftLabelBuilder: (v) => '$v% 恢復放電閾值',
-                          rightLabelBuilder: (_) => '',
+                          onChanged: _onOffGridRecoveryChanged,
+                          leftLabelBuilder: (int v) => '$v% 恢復放電閾值',
+                          rightLabelBuilder: (_) => _offGridDischargeSoc != null
+                              ? '下限 > $_offGridDischargeSoc%'
+                              : '',
                         ),
                         Padding(
                           padding: const EdgeInsets.symmetric(vertical: 8.0),
-                          child: Divider(color: Colors.white.withValues(alpha: 0.08)),
+                          child: Divider(
+                            color: Colors.white.withValues(alpha: 0.08),
+                          ),
                         ),
                         const Row(
                           children: [
-                            Icon(Icons.power_rounded, size: 18, color: _kAccentAmber),
+                            Icon(
+                              Icons.power_rounded,
+                              size: 18,
+                              color: _kAccentAmber,
+                            ),
                             SizedBox(width: 8),
-                            Text('有市電 (On-Grid) 狀態', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: _kAccentAmber)),
+                            Text(
+                              '有市電 (On-Grid) 狀態',
+                              style: TextStyle(
+                                fontSize: 14,
+                                fontWeight: FontWeight.bold,
+                                color: _kAccentAmber,
+                              ),
+                            ),
                           ],
                         ),
-                        const SizedBox(height: 20),
+                        const SizedBox(height: 18),
                         _buildPowerwallSlider(
-                          title: '電池截止放電電量',
+                          title: '3. 電池截止放電電量',
                           subtitle: '市電正常時，預留給緊急斷電備援的最低電量',
                           value: _onGridDischargeSoc,
                           min: 5,
                           max: 95,
-                          step: 5,
+                          step: _kSocStep,
                           activeColor: _kAccentAmber,
-                          onChanged: (v) => setState(() => _onGridDischargeSoc = v),
-                          leftLabelBuilder: (v) => '$v% 備援儲備',
-                          rightLabelBuilder: (v) => '${100 - v}% 每日循環',
+                          onChanged: _onOnGridDischargeChanged,
+                          leftLabelBuilder: (int v) => '$v% 備援儲備',
+                          rightLabelBuilder: (int v) => '${100 - v}% 可用循環電量',
                         ),
                         _buildPowerwallSlider(
-                          title: '電池重新放電電量',
+                          title: '4. 電池重新放電電量',
                           subtitle: '市電正常時，允許再次放電的最低電量門檻',
                           value: _onGridRecoverySoc,
                           min: 10,
                           max: 100,
-                          step: 5,
+                          step: _kSocStep,
                           activeColor: _kAccentAmber,
-                          onChanged: (v) => setState(() => _onGridRecoverySoc = v),
-                          leftLabelBuilder: (v) => '$v% 恢復放電閾值',
-                          rightLabelBuilder: (_) => '',
+                          onChanged: _onOnGridRecoveryChanged,
+                          leftLabelBuilder: (int v) => '$v% 恢復放電閾值',
+                          rightLabelBuilder: (_) => _onGridDischargeSoc != null
+                              ? '下限 > $_onGridDischargeSoc%'
+                              : '',
                         ),
                         const SizedBox(height: 4),
-                        _buildSendButton(label: '設定', onPressed: _sendSocSettings),
+                        _buildSendButton(
+                          label: '設定',
+                          onPressed: _sendSocSettings,
+                        ),
                       ],
                     ),
                   ),
@@ -1436,7 +2192,9 @@ class _BatteryParameterSettingsScreenState extends State<BatteryParameterSetting
                   filter: ImageFilter.blur(sigmaX: 4, sigmaY: 4),
                   child: Container(
                     color: Colors.black.withValues(alpha: 0.55),
-                    child: const Center(child: CircularProgressIndicator(color: _kAccentTeal)),
+                    child: const Center(
+                      child: CircularProgressIndicator(color: _kAccentTeal),
+                    ),
                   ),
                 ),
             ],
@@ -1489,7 +2247,7 @@ class _TeslaSliderState extends State<_TeslaSlider> {
       duration: const Duration(milliseconds: 200),
       curve: Curves.easeInOutCubic,
       tween: Tween<double>(begin: 8.0, end: _isInteracting ? 20.0 : 8.0),
-      builder: (context, trackHeight, child) {
+      builder: (BuildContext context, double trackHeight, Widget? child) {
         return SliderTheme(
           data: SliderThemeData(
             trackHeight: trackHeight,
@@ -1497,11 +2255,18 @@ class _TeslaSliderState extends State<_TeslaSlider> {
             inactiveTrackColor: Colors.white.withValues(alpha: 0.12),
             thumbColor: Colors.white,
             overlayColor: widget.activeColor.withValues(alpha: 0.18),
-            thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 13.0, elevation: 4.0),
+            thumbShape: const RoundSliderThumbShape(
+              enabledThumbRadius: 13.0,
+              elevation: 4.0,
+            ),
             overlayShape: const RoundSliderOverlayShape(overlayRadius: 24.0),
             tickMarkShape: const _VerticalLineTickMarkShape(tickThickness: 2.2),
-            activeTickMarkColor: _isInteracting ? Colors.black.withValues(alpha: 0.45) : Colors.transparent,
-            inactiveTickMarkColor: _isInteracting ? Colors.white.withValues(alpha: 0.35) : Colors.transparent,
+            activeTickMarkColor: _isInteracting
+                ? Colors.black.withValues(alpha: 0.45)
+                : Colors.transparent,
+            inactiveTickMarkColor: _isInteracting
+                ? Colors.white.withValues(alpha: 0.35)
+                : Colors.transparent,
             trackShape: const RoundedRectSliderTrackShape(),
           ),
           child: Slider(
@@ -1513,7 +2278,7 @@ class _TeslaSliderState extends State<_TeslaSlider> {
               setState(() => _isInteracting = true);
               HapticFeedback.lightImpact();
             },
-            onChanged: (val) {
+            onChanged: (double val) {
               final int intNewVal = val.round();
               if (intNewVal != _lastHapticValue) {
                 HapticFeedback.selectionClick();
@@ -1534,7 +2299,10 @@ class _VerticalLineTickMarkShape extends SliderTickMarkShape {
   const _VerticalLineTickMarkShape({this.tickThickness = 2.0});
 
   @override
-  Size getPreferredSize({required SliderThemeData sliderTheme, required bool isEnabled}) {
+  Size getPreferredSize({
+    required SliderThemeData sliderTheme,
+    required bool isEnabled,
+  }) {
     return Size(tickThickness, sliderTheme.trackHeight ?? 4.0);
   }
 
@@ -1550,13 +2318,19 @@ class _VerticalLineTickMarkShape extends SliderTickMarkShape {
     required bool isEnabled,
   }) {
     final bool isLeft = center.dx <= thumbCenter.dx;
-    final Color? tickColor = isLeft ? sliderTheme.activeTickMarkColor : sliderTheme.inactiveTickMarkColor;
+    final Color? tickColor = isLeft
+        ? sliderTheme.activeTickMarkColor
+        : sliderTheme.inactiveTickMarkColor;
     if (tickColor == null || tickColor == Colors.transparent) return;
 
     final double lineLength = (sliderTheme.trackHeight ?? 4.0) * 0.58;
     context.canvas.drawRRect(
       RRect.fromRectAndRadius(
-        Rect.fromCenter(center: center, width: tickThickness, height: lineLength),
+        Rect.fromCenter(
+          center: center,
+          width: tickThickness,
+          height: lineLength,
+        ),
         const Radius.circular(1.0),
       ),
       Paint()..color = tickColor,

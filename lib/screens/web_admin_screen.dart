@@ -16,6 +16,8 @@ import '../utils/audit_logger.dart';
 import 'profile_screen.dart'; 
 import '../widgets/web_session_timeout_listener.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'dtu_connection_status_dialog.dart';
+
 
 class WebAdminScreen extends StatefulWidget {
   const WebAdminScreen({super.key});
@@ -506,10 +508,17 @@ class _WebAdminScreenState extends State<WebAdminScreen> {
               ),
               _buildSettingCard(
                 title: '遠端偵錯',
-                subtitle: '遠端查詢逆變器狀態與參數',
+                subtitle: '逆變器遠端指令發送與回傳結果檢視',
                 icon: Icons.terminal_rounded,
                 color: Colors.teal,
                 onTap: () => _showRemoteDiagnosticsDialog(),
+              ),
+              _buildSettingCard(
+                title: 'DTU連線狀態',
+                subtitle: '檢視所有DTU連線狀態與心跳訊號',
+                icon: Icons.hub_rounded,
+                color: Colors.cyan.shade700,
+                onTap: () => _showDtuConnectionStatusDialog(),
               ),
               if (_isRoot)
                 _buildSettingCard(
@@ -2041,6 +2050,15 @@ class _WebAdminScreenState extends State<WebAdminScreen> {
       builder: (context) => RemoteDiagnosticsDialog(isAdmin: _isAdmin), 
     );
   }
+  
+  void _showDtuConnectionStatusDialog() {
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (context) => const DtuConnectionStatusDialog(),
+    );
+  }
+
 }
 
 class RemoteDiagnosticsDialog extends StatefulWidget {
