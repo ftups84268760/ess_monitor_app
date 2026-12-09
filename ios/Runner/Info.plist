@@ -96,5 +96,7 @@
 		</array>
 		<key>UIStatusBarHidden</key>
 		<false/>
+		<key>NSLocalNetworkUsageDescription</key>
+		<string>FTESS Home 需要存取區域網路，以搜尋並設定同網段內的 DTU 通訊模組。</string>
 	</dict>
 </plist>

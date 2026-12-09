@@ -489,3 +489,14 @@ entrypoint = "./functions/broadcast-notification/index.ts"
 # Specifies static files to be bundled with the function. Supports glob patterns.
 # For example, if you want to serve static HTML pages in your function:
 # static_files = [ "./functions/broadcast-notification/*.html" ]
+
+[functions.emqx-client-status]
+enabled = true
+verify_jwt = false
+import_map = "./functions/emqx-client-status/deno.json"
+# Uncomment to specify a custom file path to the entrypoint.
+# Supported file extensions are: .ts, .js, .mjs, .jsx, .tsx
+entrypoint = "./functions/emqx-client-status/index.ts"
+# Specifies static files to be bundled with the function. Supports glob patterns.
+# For example, if you want to serve static HTML pages in your function:
+# static_files = [ "./functions/emqx-client-status/*.html" ]

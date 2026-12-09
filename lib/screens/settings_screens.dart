@@ -2673,6 +2673,29 @@ class _WeatherForecastScreenState extends State<WeatherForecastScreen> {
                           ],
                         ),
                       ),
+                      // ─── 底部極簡天氣資訊來源標示（方案 A）───
+                      Center(
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.cloud_done_outlined,
+                              size: 13.5,
+                              color: Colors.white.withValues(alpha: 0.40),
+                            ),
+                            const SizedBox(width: 6),
+                            Text(
+                              '天氣資訊來源：交通部中央氣象署開放資料平臺',
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                color: Colors.white.withValues(alpha: 0.40),
+                                letterSpacing: 0.3,
+                                fontWeight: FontWeight.w500,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
                       const SizedBox(height: 28),
                     ],
                   ),

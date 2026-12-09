@@ -1374,7 +1374,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin, 
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 const Text('惡劣天氣備援執行中', style: TextStyle(color: Colors.red, fontWeight: FontWeight.bold, fontSize: 12)),
-                Text('已暫停 TOU 排程並維持高儲備電量', style: TextStyle(color: Colors.red.shade700, fontSize: 10)),
+                Text('已暫停時間電價排程並維持高儲備電量', style: TextStyle(color: Colors.red.shade700, fontSize: 10)),
               ],
             ),
           ),
