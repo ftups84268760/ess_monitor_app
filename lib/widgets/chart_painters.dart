@@ -5,6 +5,12 @@ import 'package:path_drawing/path_drawing.dart';
 import 'package:vector_math/vector_math_64.dart' as vector_math;
 import '../models/energy_path_config.dart';
 
+typedef ChartRowMap = Map<String, dynamic>;
+typedef ChartRowList = List<ChartRowMap>;
+typedef _DoubleList = List<double>;
+typedef _DoubleGrid = List<_DoubleList>;
+typedef _ByHourMap = Map<int, ChartRowMap>;
+
 double _toDouble(dynamic val) => double.tryParse((val ?? 0).toString()) ?? 0.0;
 
 void _paintCanvasText(Canvas canvas, String text, Offset offset, Color color, double fontSize) {
@@ -43,7 +49,20 @@ void _drawTooltipCard(
   );
 }
 
+class _ScaledPipelineCacheEntry {
+  final Path finalPath;
+  final Path shadowPath;
+  final List<PathMetric> metrics;
+
+  const _ScaledPipelineCacheEntry({
+    required this.finalPath,
+    required this.shadowPath,
+    required this.metrics,
+  });
+}
+
 class EnergyFlowPainter extends CustomPainter {
+  final Animation<double>? animation;
   final double progress;
   final int dcAcPowerDirection;
   final int linePowerDirection;
@@ -67,27 +86,67 @@ class EnergyFlowPainter extends CustomPainter {
     _svgInvToBat: parseSvgPathData(_svgInvToBat),
   };
 
-  static const List<List<double>> _leaderLines = [
+  // 🎯 依畫布尺寸快取縮放後的 Path 與 PathMetric，避免 60fps 每幀重複矩陣轉換與幾何拆解
+  static Size? _lastCachedSize;
+  static final Map<String, _ScaledPipelineCacheEntry> _scaledCache = {};
+
+  static const _DoubleGrid _leaderLines = [
     [223.0, 238.0, 223.0, 70.0],     // 電網
     [1855.0, 225.0, 1855.0, 70.0],   // 太陽能
     [675.0, 995.0, 675.0, 1195.0],   // 電池
     [1720.0, 920.0, 1720.0, 1195.0], // 負載
   ];
 
-  static const List<double> _cometStepAlphas = [0.05, 0.07, 0.09, 0.12, 0.16, 0.20, 0.25, 0.34];
+  static const _DoubleList _cometStepAlphas = [0.05, 0.07, 0.09, 0.12, 0.16, 0.20, 0.25, 0.34];
+  static const _DoubleGrid _webHeadLayers = [
+    [6.5, 0.15],
+    [4.5, 0.28],
+    [3.0, 0.48],
+  ];
 
   EnergyFlowPainter({
-    required this.progress,
+    this.animation,
+    this.progress = 0.0,
     this.dcAcPowerDirection = 1,
     this.linePowerDirection = 1,
     this.batteryPowerDirection = 1,
     this.loadPowerDummy = 0,
     this.loadPower = 0.0,
     this.isDarkEnv = false,
-  });
+  }) : super(repaint: animation);
+
+  static void _ensureScaledPaths(Size size, double scaleX, double scaleY, double strokeScale) {
+    if (_lastCachedSize == size && _scaledCache.length == _cachedBasePaths.length) {
+      return;
+    }
+    _lastCachedSize = size;
+    _scaledCache.clear();
+
+    final Matrix4 transformMatrix = Matrix4.identity()
+      ..translateByVector3(
+        vector_math.Vector3(offsetAdjustX * scaleX, offsetAdjustY * scaleY, 0.0),
+      )
+      ..scaleByVector3(vector_math.Vector3(scaleX, scaleY, 1.0));
+
+    final Offset shadowOffset = Offset(3.5 * strokeScale, 2.0 * strokeScale);
+
+    _cachedBasePaths.forEach((String svgKey, Path basePath) {
+      final Path finalPath = basePath.transform(transformMatrix.storage);
+      final Path shadowPath = finalPath.shift(shadowOffset);
+      final List<PathMetric> metrics =
+          finalPath.computeMetrics().toList(growable: false);
+      _scaledCache[svgKey] = _ScaledPipelineCacheEntry(
+        finalPath: finalPath,
+        shadowPath: shadowPath,
+        metrics: metrics,
+      );
+    });
+  }
 
   @override
   void paint(Canvas canvas, Size size) {
+    final double activeProgress = animation?.value ?? progress;
+
     const double designWidth = 2648.0;
     const double designHeight = 1353.0;
     final double scaleX = size.width / designWidth;
@@ -97,6 +156,8 @@ class EnergyFlowPainter extends CustomPainter {
     final double strokeScale = pathScale <= 1.0
         ? pathScale.clamp(0.85, 1.0)
         : (1.0 + (pathScale - 1.0) * 0.25).clamp(1.0, 1.15);
+
+    _ensureScaledPaths(size, scaleX, scaleY, strokeScale);
 
     final Color leaderColor = Colors.white.withValues(alpha: isDarkEnv ? 0.45 : 0.75);
     final Paint leaderPaint = Paint()
@@ -116,6 +177,9 @@ class EnergyFlowPainter extends CustomPainter {
         ? const Color(0xFF94A3B8).withValues(alpha: 0.40)
         : const Color(0xFF334155).withValues(alpha: 0.65);
 
+    final int gridPhase = (linePowerDirection == 2) ? 2 : 1;
+    final int batPhase = (batteryPowerDirection == 1) ? 2 : 1;
+
     final List<EnergyPathConfig> pathConfigs = [
       EnergyPathConfig(
         svgPath: _svgPvToInv,
@@ -123,6 +187,7 @@ class EnergyFlowPainter extends CustomPainter {
         particleColor: const Color(0xFFF59E0B),
         isReverse: false,
         isActive: dcAcPowerDirection != 0,
+        phase: 1,
       ),
       EnergyPathConfig(
         svgPath: _svgGridToInv,
@@ -130,6 +195,7 @@ class EnergyFlowPainter extends CustomPainter {
         particleColor: const Color(0xFF38BDF8),
         isReverse: linePowerDirection == 1,
         isActive: linePowerDirection != 0,
+        phase: gridPhase,
       ),
       EnergyPathConfig(
         svgPath: _svgInvToLoad,
@@ -137,6 +203,7 @@ class EnergyFlowPainter extends CustomPainter {
         particleColor: const Color(0xFF2DD4BF),
         isReverse: false,
         isActive: loadPower > 0.01,
+        phase: 2,
       ),
       EnergyPathConfig(
         svgPath: _svgInvToBat,
@@ -144,17 +211,23 @@ class EnergyFlowPainter extends CustomPainter {
         particleColor: const Color(0xFF10B981),
         isReverse: batteryPowerDirection == 2,
         isActive: batteryPowerDirection != 0,
+        phase: batPhase,
       ),
     ];
 
-    final Matrix4 transformMatrix = Matrix4.identity()
-      ..translateByVector3(vector_math.Vector3(offsetAdjustX * scaleX, offsetAdjustY * scaleY, 0.0))
-      ..scaleByVector3(vector_math.Vector3(scaleX, scaleY, 1.0));
+    final bool hasActivePhase1 =
+        pathConfigs.any((c) => c.isActive && c.phase == 1);
+    final bool hasActivePhase2 =
+        pathConfigs.any((c) => c.isActive && c.phase == 2);
+    final bool useSequentialRelay = hasActivePhase1 && hasActivePhase2;
+    const double phaseSplit = 0.58;
 
     for (final config in pathConfigs) {
-      final Path originalPath = _cachedBasePaths[config.svgPath] ?? parseSvgPathData(config.svgPath);
-      final Path finalPath = originalPath.transform(transformMatrix.storage);
-      final Path shadowPath = finalPath.shift(Offset(3.5 * strokeScale, 2.0 * strokeScale));
+      final _ScaledPipelineCacheEntry? cached = _scaledCache[config.svgPath];
+      if (cached == null) continue;
+
+      final Path finalPath = cached.finalPath;
+      final Path shadowPath = cached.shadowPath;
 
       if (!kIsWeb) {
         canvas.drawPath(
@@ -208,12 +281,24 @@ class EnergyFlowPainter extends CustomPainter {
 
       if (!config.isActive) continue;
 
-      for (final PathMetric pathMetric in finalPath.computeMetrics()) {
+      double localProgress = activeProgress;
+      if (useSequentialRelay) {
+        if (config.phase == 1) {
+          if (activeProgress > phaseSplit) continue;
+          localProgress = (activeProgress / phaseSplit).clamp(0.0, 1.0);
+        } else if (config.phase == 2) {
+          if (activeProgress <= phaseSplit) continue;
+          localProgress =
+              ((activeProgress - phaseSplit) / (1.0 - phaseSplit)).clamp(0.0, 1.0);
+        }
+      }
+
+      for (final PathMetric pathMetric in cached.metrics) {
         final double totalLength = pathMetric.length;
         if (totalLength <= 1.0) continue;
 
         final double beamLength = (totalLength * 0.55).clamp(14.0 * strokeScale, 80.0 * pathScale);
-        final double travelDist = progress * (totalLength + beamLength);
+        final double travelDist = localProgress * (totalLength + beamLength);
         final double headOffset = config.isReverse ? (totalLength - travelDist) : travelDist;
 
         if (!kIsWeb) {
@@ -281,7 +366,7 @@ class EnergyFlowPainter extends CustomPainter {
                   ..maskFilter = MaskFilter.blur(BlurStyle.normal, 4.5 * strokeScale),
               );
             } else {
-              for (final layer in const [[6.5, 0.15], [4.5, 0.28], [3.0, 0.48]]) {
+              for (final layer in _webHeadLayers) {
                 canvas.drawCircle(
                   headPos,
                   layer[0] * strokeScale,
@@ -302,7 +387,8 @@ class EnergyFlowPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant EnergyFlowPainter oldDelegate) =>
-      oldDelegate.progress != progress ||
+      oldDelegate.animation != animation ||
+      (animation == null && oldDelegate.progress != progress) ||
       oldDelegate.dcAcPowerDirection != dcAcPowerDirection ||
       oldDelegate.linePowerDirection != linePowerDirection ||
       oldDelegate.batteryPowerDirection != batteryPowerDirection ||
@@ -310,34 +396,75 @@ class EnergyFlowPainter extends CustomPainter {
       oldDelegate.isDarkEnv != isDarkEnv;
 }
 
+class _CachedPowerHitData {
+  final ChartRowList historyTest;
+  final ChartRowList historyInvPs;
+  final String chartMode;
+  final double? maxY;
+  final Size size;
+  final List<Offset> line1Points;
+  final List<Offset> line3Points;
+  final List<Offset> line4Points;
+
+  const _CachedPowerHitData({
+    required this.historyTest,
+    required this.historyInvPs,
+    required this.chartMode,
+    required this.maxY,
+    required this.size,
+    required this.line1Points,
+    required this.line3Points,
+    required this.line4Points,
+  });
+
+  bool matches(
+    ChartRowList test,
+    ChartRowList invPs,
+    String mode,
+    double? targetMaxY,
+    Size targetSize,
+  ) {
+    return identical(historyTest, test) &&
+        identical(historyInvPs, invPs) &&
+        chartMode == mode &&
+        maxY == targetMaxY &&
+        size == targetSize;
+  }
+}
+
+double _calcChartTimeX(String rawTime, double leftMargin, double chartWidth) {
+  if (rawTime.length < 19) return leftMargin;
+  final int hour = int.tryParse(rawTime.substring(11, 13)) ?? 0;
+  final int minute = int.tryParse(rawTime.substring(14, 16)) ?? 0;
+  final int second = int.tryParse(rawTime.substring(17, 19)) ?? 0;
+  return leftMargin + chartWidth * ((hour * 3600 + minute * 60 + second) / 86400.0);
+}
+
 class DualAxisPowerChartPainter extends CustomPainter {
-  final List<Map<String, dynamic>> historyTest;
-  final List<Map<String, dynamic>> historyInvPs;
+  final ChartRowList historyTest;
+  final ChartRowList historyInvPs;
   final String chartMode;
   final Offset? touchPosition;
   final double? maxY;
   final String tariffMode;
   final DateTime selectedDate;
   final bool isDarkTheme;
+  final bool drawTouchOverlay;
+
+  // 🎯 快取最新一次底圖計算出的 X 座標錨點，供上層 Tooltip 畫筆於滑動時零成本直接查表
+  static _CachedPowerHitData? _lastHitCache;
 
   DualAxisPowerChartPainter({
     required this.historyTest,
     required this.historyInvPs,
     required this.chartMode,
-    required this.touchPosition,
+    this.touchPosition,
     this.maxY,
     required this.tariffMode,
     required this.selectedDate,
     this.isDarkTheme = false,
+    this.drawTouchOverlay = true,
   });
-
-  double _calcX(String rawTime, double leftMargin, double chartWidth) {
-    if (rawTime.length < 19) return leftMargin;
-    final int hour = int.tryParse(rawTime.substring(11, 13)) ?? 0;
-    final int minute = int.tryParse(rawTime.substring(14, 16)) ?? 0;
-    final int second = int.tryParse(rawTime.substring(17, 19)) ?? 0;
-    return leftMargin + chartWidth * ((hour * 3600 + minute * 60 + second) / 86400.0);
-  }
 
   Color _getTouBackgroundColor(int hour) {
     if (tariffMode == '一般累進表燈(住商)') return Colors.transparent;
@@ -549,7 +676,7 @@ class DualAxisPowerChartPainter extends CustomPainter {
     double clampY(double y) => y.clamp(topMargin, bottomY);
 
     for (final item in historyInvPs) {
-      final double x = _calcX(item['created_at']?.toString() ?? '', leftMargin, chartWidth);
+      final double x = _calcChartTimeX(item['created_at']?.toString() ?? '', leftMargin, chartWidth);
       if (chartMode == 'overview') {
         final double load = _toDouble(item['ac_out_total_active_power']);
         final double solar = _toDouble(item['solar1_input_power']) + _toDouble(item['solar2_input_power']);
@@ -574,7 +701,7 @@ class DualAxisPowerChartPainter extends CustomPainter {
     }
 
     for (final item in historyTest) {
-      final double x = _calcX(item['created_at']?.toString() ?? '', leftMargin, chartWidth);
+      final double x = _calcChartTimeX(item['created_at']?.toString() ?? '', leftMargin, chartWidth);
       if (chartMode == 'battery') {
         final double cap = _toDouble(item['battery_capacity']);
         final double batI = _toDouble(item['battery_current']);
@@ -595,6 +722,17 @@ class DualAxisPowerChartPainter extends CustomPainter {
         line5Points.add(Offset(x, clampY(bottomY - (tempRatio * chartHeight))));
       }
     }
+
+    _lastHitCache = _CachedPowerHitData(
+      historyTest: historyTest,
+      historyInvPs: historyInvPs,
+      chartMode: chartMode,
+      maxY: maxY,
+      size: size,
+      line1Points: line1Points,
+      line3Points: line3Points,
+      line4Points: line4Points,
+    );
 
     switch (chartMode) {
       case 'battery':
@@ -624,97 +762,19 @@ class DualAxisPowerChartPainter extends CustomPainter {
         break;
     }
 
-    final List<Offset> anchorPoints = line1Points.isNotEmpty ? line1Points : line3Points;
-    if (touchPosition != null && anchorPoints.isNotEmpty) {
-      final double touchX = touchPosition!.dx;
-      if (touchX >= leftMargin && touchX <= size.width - rightMargin) {
-        int closestIndex = 0;
-        double minDistance = double.infinity;
-        for (int i = 0; i < anchorPoints.length; i++) {
-          final double dist = (anchorPoints[i].dx - touchX).abs();
-          if (dist < minDistance) {
-            minDistance = dist;
-            closestIndex = i;
-          }
-        }
-
-        final double targetX = anchorPoints[closestIndex].dx;
-        canvas.drawLine(
-          Offset(targetX, topMargin),
-          Offset(targetX, bottomY),
-          Paint()
-            ..color = (isDarkTheme ? const Color(0xFF2DD4BF) : Colors.teal).withValues(alpha: 0.75)
-            ..strokeWidth = 1.2,
-        );
-
-        final bool useInvPsAsPrimary =
-            chartMode == 'overview' || chartMode == 'solar' || line1Points.isEmpty;
-        final List<Map<String, dynamic>> primaryList = useInvPsAsPrimary ? historyInvPs : historyTest;
-        final Map<String, dynamic> itemData = primaryList.isNotEmpty
-            ? primaryList[closestIndex.clamp(0, primaryList.length - 1)]
-            : const {};
-
-        final String rawTime = itemData['created_at']?.toString() ?? '';
-        final String timeStr = rawTime.length >= 19 ? rawTime.substring(11, 19) : '00:00:00';
-
-        const double tooltipW = 152.0;
-        final double tooltipH = chartMode == 'overview' ? 122.0 : (chartMode == 'solar' ? 65.0 : 85.0);
-        final double tooltipX = (targetX + tooltipW + 10 > size.width) ? targetX - tooltipW - 10 : targetX + 10;
-        const double tooltipY = topMargin + 10;
-
-        _drawTooltipCard(canvas, Rect.fromLTWH(tooltipX, tooltipY, tooltipW, tooltipH), isDark: isDarkTheme, bgAlpha: 0.90);
-        _paintCanvasText(canvas, '🕒 $timeStr', Offset(tooltipX + 10, tooltipY + 8), isDarkTheme ? Colors.white : Colors.black87, 10);
-
-        if (chartMode == 'battery') {
-          _paintCanvasText(canvas, '電池容量: ${itemData['battery_capacity'] ?? '--'} %', Offset(tooltipX + 10, tooltipY + 28), batCapColor, 10);
-          _paintCanvasText(canvas, '電池電流: ${itemData['battery_current'] ?? '--'} A', Offset(tooltipX + 10, tooltipY + 48), batCurColor, 10);
-        } else if (chartMode == 'home') {
-          _paintCanvasText(canvas, 'L1輸出電壓: ${itemData['ac_out_v_r'] ?? '--'} V', Offset(tooltipX + 10, tooltipY + 26), const Color(0xFFD6B899), 10);
-          _paintCanvasText(canvas, 'L2輸出電壓: ${itemData['ac_out_v_s'] ?? '--'} V', Offset(tooltipX + 10, tooltipY + 42), isDarkTheme ? const Color(0xFFFDE68A) : const Color(0xFFC4A484), 10);
-          final String outPower = historyInvPs.isNotEmpty
-              ? (historyInvPs[closestIndex.clamp(0, historyInvPs.length - 1)]['ac_out_total_active_power']?.toString() ?? '--')
-              : '--';
-          _paintCanvasText(canvas, '輸出功率: $outPower W', Offset(tooltipX + 10, tooltipY + 58), powerBlueColor, 10);
-        } else if (chartMode == 'grid') {
-          _paintCanvasText(canvas, 'L1輸入電壓: ${itemData['ac_in_v_r'] ?? '--'} V', Offset(tooltipX + 10, tooltipY + 26), gridV1Color, 10);
-          _paintCanvasText(canvas, 'L2輸入電壓: ${itemData['ac_in_v_s'] ?? '--'} V', Offset(tooltipX + 10, tooltipY + 42), isDarkTheme ? Colors.white70 : Colors.black54, 10);
-          final String inPower = historyInvPs.isNotEmpty
-              ? (historyInvPs[closestIndex.clamp(0, historyInvPs.length - 1)]['ac_in_total_active_power']?.toString() ?? '--')
-              : '--';
-          _paintCanvasText(canvas, '輸入功率: $inPower W', Offset(tooltipX + 10, tooltipY + 58), const Color(0xFFF87171), 10);
-        } else if (chartMode == 'solar') {
-          _paintCanvasText(canvas, 'MPPT 1: ${itemData['solar1_input_power'] ?? '--'} W', Offset(tooltipX + 10, tooltipY + 26), const Color(0xFFFB923C), 10);
-          _paintCanvasText(canvas, 'MPPT 2: ${itemData['solar2_input_power'] ?? '--'} W', Offset(tooltipX + 10, tooltipY + 42), powerBlueColor, 10);
-        } else if (chartMode == 'overview') {
-          final double load = _toDouble(itemData['ac_out_total_active_power']);
-          final double solar = _toDouble(itemData['solar1_input_power']) + _toDouble(itemData['solar2_input_power']);
-          final double acIn = historyInvPs.isNotEmpty
-              ? _toDouble(historyInvPs[closestIndex.clamp(0, historyInvPs.length - 1)]['ac_in_total_active_power'])
-              : 0.0;
-
-          double batP = 0.0;
-          double tempVal = 0.0;
-          if (historyTest.isNotEmpty && line4Points.isNotEmpty) {
-            int bestTestIdx = 0;
-            double minXDiff = double.infinity;
-            for (int i = 0; i < line4Points.length; i++) {
-              final double diff = (line4Points[i].dx - targetX).abs();
-              if (diff < minXDiff) {
-                minXDiff = diff;
-                bestTestIdx = i;
-              }
-            }
-            batP = _toDouble(historyTest[bestTestIdx]['battery_voltage']) * _toDouble(historyTest[bestTestIdx]['battery_current']);
-            tempVal = _toDouble(historyTest[bestTestIdx]['inner_temp']);
-          }
-
-          _paintCanvasText(canvas, '電網: ${acIn.toStringAsFixed(0)} W', Offset(tooltipX + 10, tooltipY + 26), const Color(0xFFF87171), 10);
-          _paintCanvasText(canvas, '負載: ${load.toStringAsFixed(0)} W', Offset(tooltipX + 10, tooltipY + 42), const Color(0xFF60A5FA), 10);
-          _paintCanvasText(canvas, '太陽能: ${solar.toStringAsFixed(0)} W', Offset(tooltipX + 10, tooltipY + 58), const Color(0xFFFBBF24), 10);
-          _paintCanvasText(canvas, '電池: ${batP.toStringAsFixed(0)} W', Offset(tooltipX + 10, tooltipY + 74), const Color(0xFF34D399), 10);
-          _paintCanvasText(canvas, '內部溫度: ${tempVal.toStringAsFixed(1)} °C', Offset(tooltipX + 10, tooltipY + 90), tempLineColor, 10);
-        }
-      }
+    if (drawTouchOverlay && touchPosition != null) {
+      _paintPowerTouchOverlay(
+        canvas: canvas,
+        size: size,
+        touchPos: touchPosition!,
+        chartMode: chartMode,
+        isDarkTheme: isDarkTheme,
+        historyTest: historyTest,
+        historyInvPs: historyInvPs,
+        line1Points: line1Points,
+        line3Points: line3Points,
+        line4Points: line4Points,
+      );
     }
   }
 
@@ -769,7 +829,8 @@ class DualAxisPowerChartPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant DualAxisPowerChartPainter oldDelegate) =>
-      oldDelegate.touchPosition != touchPosition ||
+      (drawTouchOverlay && oldDelegate.touchPosition != touchPosition) ||
+      oldDelegate.drawTouchOverlay != drawTouchOverlay ||
       oldDelegate.chartMode != chartMode ||
       oldDelegate.tariffMode != tariffMode ||
       oldDelegate.maxY != maxY ||
@@ -779,17 +840,229 @@ class DualAxisPowerChartPainter extends CustomPainter {
       oldDelegate.historyTest != historyTest;
 }
 
+void _paintPowerTouchOverlay({
+  required Canvas canvas,
+  required Size size,
+  required Offset touchPos,
+  required String chartMode,
+  required bool isDarkTheme,
+  required ChartRowList historyTest,
+  required ChartRowList historyInvPs,
+  required List<Offset> line1Points,
+  required List<Offset> line3Points,
+  required List<Offset> line4Points,
+}) {
+  const double leftMargin = 30.0;
+  const double rightMargin = 20.0;
+  const double topMargin = 20.0;
+  const double bottomMargin = 30.0;
+  final double bottomY = size.height - bottomMargin;
+
+  final List<Offset> anchorPoints = line1Points.isNotEmpty ? line1Points : line3Points;
+  if (anchorPoints.isEmpty) return;
+
+  final double touchX = touchPos.dx;
+  if (touchX < leftMargin || touchX > size.width - rightMargin) return;
+
+  int closestIndex = 0;
+  double minDistance = double.infinity;
+  for (int i = 0; i < anchorPoints.length; i++) {
+    final double dist = (anchorPoints[i].dx - touchX).abs();
+    if (dist < minDistance) {
+      minDistance = dist;
+      closestIndex = i;
+    }
+  }
+
+  final double targetX = anchorPoints[closestIndex].dx;
+  canvas.drawLine(
+    Offset(targetX, topMargin),
+    Offset(targetX, bottomY),
+    Paint()
+      ..color = (isDarkTheme ? const Color(0xFF2DD4BF) : Colors.teal).withValues(alpha: 0.75)
+      ..strokeWidth = 1.2,
+  );
+
+  final bool useInvPsAsPrimary =
+      chartMode == 'overview' || chartMode == 'solar' || line1Points.isEmpty;
+  final ChartRowList primaryList = useInvPsAsPrimary ? historyInvPs : historyTest;
+  final ChartRowMap itemData = primaryList.isNotEmpty
+      ? primaryList[closestIndex.clamp(0, primaryList.length - 1)]
+      : const {};
+
+  final String rawTime = itemData['created_at']?.toString() ?? '';
+  final String timeStr = rawTime.length >= 19 ? rawTime.substring(11, 19) : '00:00:00';
+
+  const double tooltipW = 152.0;
+  final double tooltipH = chartMode == 'overview' ? 122.0 : (chartMode == 'solar' ? 65.0 : 85.0);
+  final double tooltipX = (targetX + tooltipW + 10 > size.width) ? targetX - tooltipW - 10 : targetX + 10;
+  const double tooltipY = topMargin + 10;
+
+  final Color tempLineColor = isDarkTheme ? const Color(0xFF94A3B8) : const Color(0xFF424242);
+  final Color batCapColor = isDarkTheme ? const Color(0xFF2DD4BF) : const Color(0xFF0D9488);
+  final Color batCurColor = isDarkTheme ? const Color(0xFFA78BFA) : const Color(0xFF7C3AED);
+  final Color gridV1Color = isDarkTheme ? const Color(0xFF94A3B8) : const Color(0xFF9E9E9E);
+  final Color powerBlueColor = isDarkTheme ? const Color(0xFF60A5FA) : const Color(0xFF2563EB);
+
+  _drawTooltipCard(canvas, Rect.fromLTWH(tooltipX, tooltipY, tooltipW, tooltipH), isDark: isDarkTheme, bgAlpha: 0.90);
+  _paintCanvasText(canvas, '🕒 $timeStr', Offset(tooltipX + 10, tooltipY + 8), isDarkTheme ? Colors.white : Colors.black87, 10);
+
+  if (chartMode == 'battery') {
+    _paintCanvasText(canvas, '電池容量: ${itemData['battery_capacity'] ?? '--'} %', Offset(tooltipX + 10, tooltipY + 28), batCapColor, 10);
+    _paintCanvasText(canvas, '電池電流: ${itemData['battery_current'] ?? '--'} A', Offset(tooltipX + 10, tooltipY + 48), batCurColor, 10);
+  } else if (chartMode == 'home') {
+    _paintCanvasText(canvas, 'L1輸出電壓: ${itemData['ac_out_v_r'] ?? '--'} V', Offset(tooltipX + 10, tooltipY + 26), const Color(0xFFD6B899), 10);
+    _paintCanvasText(canvas, 'L2輸出電壓: ${itemData['ac_out_v_s'] ?? '--'} V', Offset(tooltipX + 10, tooltipY + 42), isDarkTheme ? const Color(0xFFFDE68A) : const Color(0xFFC4A484), 10);
+    final String outPower = historyInvPs.isNotEmpty
+        ? (historyInvPs[closestIndex.clamp(0, historyInvPs.length - 1)]['ac_out_total_active_power']?.toString() ?? '--')
+        : '--';
+    _paintCanvasText(canvas, '輸出功率: $outPower W', Offset(tooltipX + 10, tooltipY + 58), powerBlueColor, 10);
+  } else if (chartMode == 'grid') {
+    _paintCanvasText(canvas, 'L1輸入電壓: ${itemData['ac_in_v_r'] ?? '--'} V', Offset(tooltipX + 10, tooltipY + 26), gridV1Color, 10);
+    _paintCanvasText(canvas, 'L2輸入電壓: ${itemData['ac_in_v_s'] ?? '--'} V', Offset(tooltipX + 10, tooltipY + 42), isDarkTheme ? Colors.white70 : Colors.black54, 10);
+    final String inPower = historyInvPs.isNotEmpty
+        ? (historyInvPs[closestIndex.clamp(0, historyInvPs.length - 1)]['ac_in_total_active_power']?.toString() ?? '--')
+        : '--';
+    _paintCanvasText(canvas, '輸入功率: $inPower W', Offset(tooltipX + 10, tooltipY + 58), const Color(0xFFF87171), 10);
+  } else if (chartMode == 'solar') {
+    _paintCanvasText(canvas, 'MPPT 1: ${itemData['solar1_input_power'] ?? '--'} W', Offset(tooltipX + 10, tooltipY + 26), const Color(0xFFFB923C), 10);
+    _paintCanvasText(canvas, 'MPPT 2: ${itemData['solar2_input_power'] ?? '--'} W', Offset(tooltipX + 10, tooltipY + 42), powerBlueColor, 10);
+  } else if (chartMode == 'overview') {
+    final double load = _toDouble(itemData['ac_out_total_active_power']);
+    final double solar = _toDouble(itemData['solar1_input_power']) + _toDouble(itemData['solar2_input_power']);
+    final double acIn = historyInvPs.isNotEmpty
+        ? _toDouble(historyInvPs[closestIndex.clamp(0, historyInvPs.length - 1)]['ac_in_total_active_power'])
+        : 0.0;
+
+    double batP = 0.0;
+    double tempVal = 0.0;
+    if (historyTest.isNotEmpty && line4Points.isNotEmpty) {
+      int bestTestIdx = 0;
+      double minXDiff = double.infinity;
+      for (int i = 0; i < line4Points.length; i++) {
+        final double diff = (line4Points[i].dx - targetX).abs();
+        if (diff < minXDiff) {
+          minXDiff = diff;
+          bestTestIdx = i;
+        }
+      }
+      batP = _toDouble(historyTest[bestTestIdx]['battery_voltage']) * _toDouble(historyTest[bestTestIdx]['battery_current']);
+      tempVal = _toDouble(historyTest[bestTestIdx]['inner_temp']);
+    }
+
+    _paintCanvasText(canvas, '電網: ${acIn.toStringAsFixed(0)} W', Offset(tooltipX + 10, tooltipY + 26), const Color(0xFFF87171), 10);
+    _paintCanvasText(canvas, '負載: ${load.toStringAsFixed(0)} W', Offset(tooltipX + 10, tooltipY + 42), const Color(0xFF60A5FA), 10);
+    _paintCanvasText(canvas, '太陽能: ${solar.toStringAsFixed(0)} W', Offset(tooltipX + 10, tooltipY + 58), const Color(0xFFFBBF24), 10);
+    _paintCanvasText(canvas, '電池: ${batP.toStringAsFixed(0)} W', Offset(tooltipX + 10, tooltipY + 74), const Color(0xFF34D399), 10);
+    _paintCanvasText(canvas, '內部溫度: ${tempVal.toStringAsFixed(1)} °C', Offset(tooltipX + 10, tooltipY + 90), tempLineColor, 10);
+  }
+}
+
+// 🎯 雙軸功率圖表「上層輕量觸控準線 & Tooltip 畫筆」（手指滑動時 0 Widget Rebuild、不重繪底層折線）
+class DualAxisPowerTooltipPainter extends CustomPainter {
+  final ChartRowList historyTest;
+  final ChartRowList historyInvPs;
+  final String chartMode;
+  final ValueListenable<Offset?> touchListenable;
+  final double? maxY;
+  final bool isDarkTheme;
+
+  DualAxisPowerTooltipPainter({
+    required this.historyTest,
+    required this.historyInvPs,
+    required this.chartMode,
+    required this.touchListenable,
+    this.maxY,
+    this.isDarkTheme = false,
+  }) : super(repaint: touchListenable);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final Offset? touchPos = touchListenable.value;
+    if (touchPos == null) return;
+
+    List<Offset> line1Points;
+    List<Offset> line3Points;
+    List<Offset> line4Points;
+
+    final _CachedPowerHitData? cached = DualAxisPowerChartPainter._lastHitCache;
+    if (cached != null &&
+        cached.matches(historyTest, historyInvPs, chartMode, maxY, size)) {
+      line1Points = cached.line1Points;
+      line3Points = cached.line3Points;
+      line4Points = cached.line4Points;
+    } else {
+      // 安全後備：僅計算 X 軸座標供命中判定，不建構折線 Path
+      const double leftMargin = 30.0;
+      const double rightMargin = 20.0;
+      final double chartWidth = size.width - leftMargin - rightMargin;
+      line1Points = [];
+      line3Points = [];
+      line4Points = [];
+
+      if (chartMode == 'overview' || chartMode == 'solar') {
+        for (final item in historyInvPs) {
+          line1Points.add(
+            Offset(_calcChartTimeX(item['created_at']?.toString() ?? '', leftMargin, chartWidth), 0),
+          );
+        }
+      } else {
+        for (final item in historyInvPs) {
+          line3Points.add(
+            Offset(_calcChartTimeX(item['created_at']?.toString() ?? '', leftMargin, chartWidth), 0),
+          );
+        }
+      }
+      for (final item in historyTest) {
+        final Offset pt = Offset(
+          _calcChartTimeX(item['created_at']?.toString() ?? '', leftMargin, chartWidth),
+          0,
+        );
+        if (chartMode == 'overview') {
+          line4Points.add(pt);
+        } else if (chartMode != 'solar') {
+          line1Points.add(pt);
+        }
+      }
+    }
+
+    _paintPowerTouchOverlay(
+      canvas: canvas,
+      size: size,
+      touchPos: touchPos,
+      chartMode: chartMode,
+      isDarkTheme: isDarkTheme,
+      historyTest: historyTest,
+      historyInvPs: historyInvPs,
+      line1Points: line1Points,
+      line3Points: line3Points,
+      line4Points: line4Points,
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant DualAxisPowerTooltipPainter oldDelegate) =>
+      oldDelegate.touchListenable != touchListenable ||
+      oldDelegate.chartMode != chartMode ||
+      oldDelegate.maxY != maxY ||
+      oldDelegate.isDarkTheme != isDarkTheme ||
+      oldDelegate.historyInvPs != historyInvPs ||
+      oldDelegate.historyTest != historyTest;
+}
+
 class SavingsBarChartPainter extends CustomPainter {
-  final List<Map<String, dynamic>> savingsData;
+  final ChartRowList savingsData;
   final Offset? touchPosition;
   final double maxSavings;
   final bool isDarkTheme;
+  final bool drawTouchOverlay;
 
   SavingsBarChartPainter({
     required this.savingsData,
-    required this.touchPosition,
+    this.touchPosition,
     required this.maxSavings,
     this.isDarkTheme = false,
+    this.drawTouchOverlay = true,
   });
 
   @override
@@ -822,7 +1095,7 @@ class SavingsBarChartPainter extends CustomPainter {
 
     final double slotWidth = chartWidth / 24.0;
     final double barWidth = slotWidth * 0.6;
-    final Map<int, Map<String, dynamic>> byHour = {};
+    final _ByHourMap byHour = {};
 
     for (final item in savingsData) {
       final int hour = item['hour'] as int;
@@ -847,50 +1120,114 @@ class SavingsBarChartPainter extends CustomPainter {
       );
     }
 
-    if (touchPosition != null) {
-      final double touchX = touchPosition!.dx;
-      if (touchX >= leftMargin && touchX <= size.width - rightMargin) {
-        final int hoveredHour = ((touchX - leftMargin) / slotWidth).floor().clamp(0, 23);
-        final Map<String, dynamic>? item = byHour[hoveredHour];
-        if (item != null) {
-          final double targetX = leftMargin + slotWidth * hoveredHour + slotWidth / 2.0;
-          canvas.drawLine(
-            Offset(targetX, topMargin),
-            Offset(targetX, bottomY),
-            Paint()
-              ..color = const Color(0xFF2DD4BF).withValues(alpha: 0.18)
-              ..strokeWidth = barWidth * 1.5,
-          );
-
-          const double tooltipW = 114.0;
-          const double tooltipH = 50.0;
-          final double tooltipX = (targetX + tooltipW + 10 > size.width) ? targetX - tooltipW - 10 : targetX + 10;
-          const double tooltipY = topMargin + 10;
-
-          _drawTooltipCard(canvas, Rect.fromLTWH(tooltipX, tooltipY, tooltipW, tooltipH), isDark: isDarkTheme);
-          _paintCanvasText(
-            canvas,
-            '${hoveredHour.toString().padLeft(2, '0')}:00 - ${hoveredHour + 1}:00',
-            Offset(tooltipX + 10, tooltipY + 8),
-            isDarkTheme ? Colors.white70 : Colors.black54,
-            10,
-          );
-          _paintCanvasText(
-            canvas,
-            '收益: NT\$ ${_toDouble(item['saved']).toStringAsFixed(1)}',
-            Offset(tooltipX + 10, tooltipY + 26),
-            isDarkTheme ? const Color(0xFF2DD4BF) : Colors.teal.shade700,
-            11,
-          );
-        }
-      }
+    if (drawTouchOverlay && touchPosition != null) {
+      _paintSavingsTouchOverlay(
+        canvas: canvas,
+        size: size,
+        touchPos: touchPosition!,
+        byHour: byHour,
+        isDarkTheme: isDarkTheme,
+      );
     }
   }
 
   @override
   bool shouldRepaint(covariant SavingsBarChartPainter oldDelegate) =>
-      oldDelegate.touchPosition != touchPosition ||
+      (drawTouchOverlay && oldDelegate.touchPosition != touchPosition) ||
+      oldDelegate.drawTouchOverlay != drawTouchOverlay ||
       oldDelegate.maxSavings != maxSavings ||
+      oldDelegate.isDarkTheme != isDarkTheme ||
+      oldDelegate.savingsData != savingsData;
+}
+
+void _paintSavingsTouchOverlay({
+  required Canvas canvas,
+  required Size size,
+  required Offset touchPos,
+  required _ByHourMap byHour,
+  required bool isDarkTheme,
+}) {
+  const double leftMargin = 30.0;
+  const double rightMargin = 20.0;
+  const double topMargin = 20.0;
+  const double bottomMargin = 25.0;
+  final double chartWidth = size.width - leftMargin - rightMargin;
+  final double bottomY = size.height - bottomMargin;
+  final double slotWidth = chartWidth / 24.0;
+  final double barWidth = slotWidth * 0.6;
+
+  final double touchX = touchPos.dx;
+  if (touchX < leftMargin || touchX > size.width - rightMargin) return;
+
+  final int hoveredHour = ((touchX - leftMargin) / slotWidth).floor().clamp(0, 23);
+  final ChartRowMap? item = byHour[hoveredHour];
+  if (item == null) return;
+
+  final double targetX = leftMargin + slotWidth * hoveredHour + slotWidth / 2.0;
+  canvas.drawLine(
+    Offset(targetX, topMargin),
+    Offset(targetX, bottomY),
+    Paint()
+      ..color = const Color(0xFF2DD4BF).withValues(alpha: 0.18)
+      ..strokeWidth = barWidth * 1.5,
+  );
+
+  const double tooltipW = 114.0;
+  const double tooltipH = 50.0;
+  final double tooltipX = (targetX + tooltipW + 10 > size.width) ? targetX - tooltipW - 10 : targetX + 10;
+  const double tooltipY = topMargin + 10;
+
+  _drawTooltipCard(canvas, Rect.fromLTWH(tooltipX, tooltipY, tooltipW, tooltipH), isDark: isDarkTheme);
+  _paintCanvasText(
+    canvas,
+    '${hoveredHour.toString().padLeft(2, '0')}:00 - ${hoveredHour + 1}:00',
+    Offset(tooltipX + 10, tooltipY + 8),
+    isDarkTheme ? Colors.white70 : Colors.black54,
+    10,
+  );
+  _paintCanvasText(
+    canvas,
+    '收益: NT\$ ${_toDouble(item['saved']).toStringAsFixed(1)}',
+    Offset(tooltipX + 10, tooltipY + 26),
+    isDarkTheme ? const Color(0xFF2DD4BF) : Colors.teal.shade700,
+    11,
+  );
+}
+
+// 🎯 收益長條圖「上層輕量觸控高亮 & Tooltip 畫筆」
+class SavingsBarTooltipPainter extends CustomPainter {
+  final ChartRowList savingsData;
+  final ValueListenable<Offset?> touchListenable;
+  final bool isDarkTheme;
+
+  SavingsBarTooltipPainter({
+    required this.savingsData,
+    required this.touchListenable,
+    this.isDarkTheme = false,
+  }) : super(repaint: touchListenable);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final Offset? touchPos = touchListenable.value;
+    if (touchPos == null) return;
+
+    final _ByHourMap byHour = {};
+    for (final item in savingsData) {
+      byHour[item['hour'] as int] = item;
+    }
+
+    _paintSavingsTouchOverlay(
+      canvas: canvas,
+      size: size,
+      touchPos: touchPos,
+      byHour: byHour,
+      isDarkTheme: isDarkTheme,
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant SavingsBarTooltipPainter oldDelegate) =>
+      oldDelegate.touchListenable != touchListenable ||
       oldDelegate.isDarkTheme != isDarkTheme ||
       oldDelegate.savingsData != savingsData;
 }

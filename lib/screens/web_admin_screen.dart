@@ -1,23 +1,201 @@
-import 'dart:convert'; 
-import 'dart:async'; 
+import 'dart:convert';
+import 'dart:async';
+import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
-import 'package:url_launcher/url_launcher.dart'; 
-import 'package:universal_html/html.dart' as html; 
-import 'package:flutter/foundation.dart'; 
+import 'package:url_launcher/url_launcher.dart';
+import 'package:universal_html/html.dart' as html;
+import 'package:flutter/foundation.dart';
 import 'package:mqtt_client/mqtt_client.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import '../utils/mqtt_factory.dart';
 
-import 'device_list_screen.dart'; 
-import 'dashboard/inner_dashboard.dart'; 
-import '../main.dart'; 
+import 'device_list_screen.dart';
+import 'dashboard/inner_dashboard.dart';
+import '../main.dart';
 import '../utils/audit_logger.dart';
-import 'profile_screen.dart'; 
+import 'profile_screen.dart';
 import '../widgets/web_session_timeout_listener.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'dtu_connection_status_dialog.dart';
 
+// ─── 深色毛玻璃彈窗共用色票常數 ───
+const Color _kGlassDialogBg = Color(0xFF141B24);
+const Color _kGlassSurfaceBg = Color(0xFF1A232E);
+const Color _kGlassInputBg = Color(0xFF0D131A);
+const Color _kGlassTableHeaderBg = Color(0xFF1E2836);
+const Color _kGlassRowEvenBg = Color(0xFF131A23);
+const Color _kGlassRowOddBg = Color(0xFF18212D);
+const Color _kGlassMutedText = Color(0xFF94A3B8);
+
+// 🎯 共用深色毛玻璃 Dialog 外框封裝（單層局部模糊，省去全螢幕雙重 GPU 離屏緩衝）
+Widget _buildFrostedDarkDialog({
+  required double maxWidth,
+  double? maxHeight,
+  EdgeInsetsGeometry padding = const EdgeInsets.fromLTRB(22, 16, 22, 20),
+  required Widget child,
+}) {
+  return Dialog(
+    backgroundColor: Colors.transparent,
+    elevation: 0,
+    insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
+    child: ConstrainedBox(
+      constraints: BoxConstraints(
+        maxWidth: maxWidth,
+        maxHeight: maxHeight ?? double.infinity,
+      ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(18),
+        child: BackdropFilter(
+          filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+          child: Container(
+            padding: padding,
+            decoration: BoxDecoration(
+              color: _kGlassDialogBg.withValues(alpha: 0.90),
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(
+                color: Colors.white.withValues(alpha: 0.13),
+                width: 1,
+              ),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.55),
+                  blurRadius: 32,
+                  offset: const Offset(0, 14),
+                ),
+              ],
+            ),
+            child: child,
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
+// 🎯 共用深色毛玻璃二次確認小視窗
+Future<bool?> _showFrostedConfirmDialog({
+  required BuildContext context,
+  required IconData icon,
+  required Color accentColor,
+  required String title,
+  required String content,
+  required String confirmLabel,
+}) {
+  return showDialog<bool>(
+    context: context,
+    builder: (BuildContext ctx) => BackdropFilter(
+      filter: ImageFilter.blur(sigmaX: 10, sigmaY: 10),
+      child: AlertDialog(
+        backgroundColor: _kGlassDialogBg.withValues(alpha: 0.95),
+        elevation: 0,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(16),
+          side: BorderSide(
+            color: accentColor.withValues(alpha: 0.42),
+            width: 1.1,
+          ),
+        ),
+        title: Row(
+          children: [
+            Icon(icon, color: accentColor, size: 20),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                title,
+                style: const TextStyle(
+                  fontWeight: FontWeight.bold,
+                  fontSize: 16,
+                  color: Colors.white,
+                ),
+              ),
+            ),
+          ],
+        ),
+        content: Text(
+          content,
+          style: const TextStyle(
+            height: 1.5,
+            fontSize: 13.5,
+            color: Colors.white70,
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text(
+              '取消',
+              style: TextStyle(color: Colors.white54),
+            ),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: accentColor,
+              elevation: 0,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(8),
+              ),
+            ),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text(
+              confirmLabel,
+              style: const TextStyle(
+                color: Colors.white,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+          ),
+        ],
+      ),
+    ),
+  );
+}
+
+// 🎯 共用深色輸入框樣式
+InputDecoration _frostedInputDecoration({
+  required String hintText,
+  required Color accentColor,
+  Widget? prefixIcon,
+  Widget? suffixIcon,
+  String? suffixText,
+  EdgeInsetsGeometry contentPadding = const EdgeInsets.symmetric(
+    horizontal: 12,
+    vertical: 11,
+  ),
+}) {
+  return InputDecoration(
+    hintText: hintText,
+    hintStyle: const TextStyle(
+      fontSize: 12.5,
+      color: Colors.white38,
+      fontWeight: FontWeight.normal,
+    ),
+    prefixIcon: prefixIcon,
+    suffixIcon: suffixIcon,
+    suffixText: suffixText,
+    suffixStyle: const TextStyle(color: Colors.white54, fontSize: 12.5),
+    filled: true,
+    fillColor: _kGlassInputBg.withValues(alpha: 0.85),
+    isDense: true,
+    contentPadding: contentPadding,
+    border: OutlineInputBorder(
+      borderRadius: BorderRadius.circular(8),
+      borderSide: BorderSide(color: Colors.white.withValues(alpha: 0.12)),
+    ),
+    enabledBorder: OutlineInputBorder(
+      borderRadius: BorderRadius.circular(8),
+      borderSide: BorderSide(color: Colors.white.withValues(alpha: 0.12)),
+    ),
+    disabledBorder: OutlineInputBorder(
+      borderRadius: BorderRadius.circular(8),
+      borderSide: BorderSide(color: Colors.white.withValues(alpha: 0.06)),
+    ),
+    focusedBorder: OutlineInputBorder(
+      borderRadius: BorderRadius.circular(8),
+      borderSide: BorderSide(color: accentColor, width: 1.5),
+    ),
+  );
+}
 
 class WebAdminScreen extends StatefulWidget {
   const WebAdminScreen({super.key});
@@ -34,30 +212,32 @@ class _WebAdminScreenState extends State<WebAdminScreen> {
   String _selectedDeviceSn = '';
 
   bool _isAdmin = false;
-  bool _isRoot = false; 
+  bool _isRoot = false;
   String _userRole = '一般使用者';
-  String _nickname = '使用者'; 
+  String _nickname = '使用者';
   String? _avatarUrl;
 
   Timer? _loginTimer;
   DateTime? _loginTime;
-  String _loginDurationStr = '00:00:00';
-  String _currentTimeStr = ''; 
+  final ValueNotifier<String> _loginDurationNotifier =
+      ValueNotifier<String>('00:00:00');
+  final ValueNotifier<String> _currentTimeNotifier = ValueNotifier<String>('');
   String _appVersion = '讀取中...';
 
-  RealtimeChannel? _profileChannel; 
+  RealtimeChannel? _profileChannel;
 
   @override
   void initState() {
     super.initState();
-    
-    final now = DateTime.now();
-    _currentTimeStr = "${now.year}/${now.month.toString().padLeft(2, '0')}/${now.day.toString().padLeft(2, '0')} ${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}:${now.second.toString().padLeft(2, '0')}";
+
+    final DateTime now = DateTime.now();
+    _currentTimeNotifier.value =
+        "${now.year}/${now.month.toString().padLeft(2, '0')}/${now.day.toString().padLeft(2, '0')} ${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}:${now.second.toString().padLeft(2, '0')}";
 
     _initPackageInfo();
-    _fetchUserProfile(); 
-    _initLoginTimer(); 
-    _setupProfileSubscription(); 
+    _fetchUserProfile();
+    _initLoginTimer();
+    _setupProfileSubscription();
 
     if (GlobalDeviceState.deviceId != null) {
       _selectedDeviceDbId = GlobalDeviceState.deviceId;
@@ -72,7 +252,7 @@ class _WebAdminScreenState extends State<WebAdminScreen> {
       final PackageInfo info = await PackageInfo.fromPlatform();
       if (mounted) {
         setState(() {
-          _appVersion = 'v${info.version} (Build ${info.buildNumber})'; 
+          _appVersion = 'v${info.version} (Build ${info.buildNumber})';
         });
       }
     } catch (e) {
@@ -85,7 +265,7 @@ class _WebAdminScreenState extends State<WebAdminScreen> {
   }
 
   void _setupProfileSubscription() {
-    final user = Supabase.instance.client.auth.currentUser;
+    final User? user = Supabase.instance.client.auth.currentUser;
     if (user == null) return;
 
     _profileChannel = Supabase.instance.client
@@ -95,19 +275,24 @@ class _WebAdminScreenState extends State<WebAdminScreen> {
           schema: 'public',
           table: 'profiles',
           filter: PostgresChangeFilter(
-              type: PostgresChangeFilterType.eq, 
-              column: 'id', 
-              value: user.id),
-          callback: (payload) {
+            type: PostgresChangeFilterType.eq,
+            column: 'id',
+            value: user.id,
+          ),
+          callback: (PostgresChangePayload payload) {
             if (mounted) {
-              final newRole = payload.newRecord['role'] ?? '一般使用者';
+              final String newRole =
+                  (payload.newRecord['role'] ?? '一般使用者').toString();
               setState(() {
                 _userRole = newRole;
                 _isAdmin = _userRole.contains('系統管理員') || _userRole == 'admin';
                 _isRoot = _userRole == '系統管理員(root)';
-                final fetchedUrl = payload.newRecord['avatar_url'];
-                _avatarUrl = fetchedUrl != null ? '$fetchedUrl?v=${DateTime.now().millisecondsSinceEpoch}' : null;
-                _nickname = payload.newRecord['nickname'] ?? '使用者';
+                final dynamic fetchedUrl = payload.newRecord['avatar_url'];
+                _avatarUrl = fetchedUrl != null
+                    ? '$fetchedUrl?v=${DateTime.now().millisecondsSinceEpoch}'
+                    : null;
+                _nickname =
+                    (payload.newRecord['nickname'] ?? '使用者').toString();
 
                 if (!_isAdmin && _selectedIndex == 2) {
                   _selectedIndex = 0;
@@ -120,50 +305,52 @@ class _WebAdminScreenState extends State<WebAdminScreen> {
   }
 
   void _initLoginTimer() {
-    final user = Supabase.instance.client.auth.currentUser;
+    final User? user = Supabase.instance.client.auth.currentUser;
     if (user?.lastSignInAt != null) {
       _loginTime = DateTime.parse(user!.lastSignInAt!).toLocal();
     } else {
       _loginTime = DateTime.now();
     }
 
-    _loginTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
-      final now = DateTime.now();
-      final timeStr = "${now.year}/${now.month.toString().padLeft(2, '0')}/${now.day.toString().padLeft(2, '0')} ${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}:${now.second.toString().padLeft(2, '0')}";
+    _loginTimer = Timer.periodic(const Duration(seconds: 1), (Timer timer) {
+      if (_loginTime == null || !mounted) return;
+      final DateTime now = DateTime.now();
+      final String timeStr =
+          "${now.year}/${now.month.toString().padLeft(2, '0')}/${now.day.toString().padLeft(2, '0')} ${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}:${now.second.toString().padLeft(2, '0')}";
 
-      if (_loginTime != null && mounted) {
-        final diff = now.difference(_loginTime!);
-        final h = diff.inHours.toString().padLeft(2, '0');
-        final m = (diff.inMinutes % 60).toString().padLeft(2, '0');
-        final s = (diff.inSeconds % 60).toString().padLeft(2, '0');
-        setState(() {
-          _loginDurationStr = '$h:$m:$s';
-          _currentTimeStr = timeStr; 
-        });
-      }
+      final Duration diff = now.difference(_loginTime!);
+      final String h = diff.inHours.toString().padLeft(2, '0');
+      final String m = (diff.inMinutes % 60).toString().padLeft(2, '0');
+      final String s = (diff.inSeconds % 60).toString().padLeft(2, '0');
+
+      // 🎯 僅更新局部 Notifier，不再每秒觸發整頁 setState 重建右側面板
+      _loginDurationNotifier.value = '$h:$m:$s';
+      _currentTimeNotifier.value = timeStr;
     });
   }
 
   Future<void> _fetchUserProfile() async {
-    final user = Supabase.instance.client.auth.currentUser;
+    final User? user = Supabase.instance.client.auth.currentUser;
     if (user == null) return;
     try {
-      final data = await Supabase.instance.client
+      final _DiagDeviceMap? data = await Supabase.instance.client
           .from('profiles')
-          .select('role, avatar_url, nickname') 
+          .select('role, avatar_url, nickname')
           .eq('id', user.id)
           .maybeSingle();
       if (data != null && mounted) {
         setState(() {
-          _userRole = data['role'] ?? '一般使用者';
+          _userRole = (data['role'] ?? '一般使用者').toString();
           _isAdmin = _userRole.contains('系統管理員') || _userRole == 'admin';
-          _isRoot = _userRole == '系統管理員(root)'; 
-          final fetchedUrl = data['avatar_url'];
-          _avatarUrl = fetchedUrl != null ? '$fetchedUrl?v=${DateTime.now().millisecondsSinceEpoch}' : null;
-          _nickname = data['nickname'] ?? '使用者';
+          _isRoot = _userRole == '系統管理員(root)';
+          final dynamic fetchedUrl = data['avatar_url'];
+          _avatarUrl = fetchedUrl != null
+              ? '$fetchedUrl?v=${DateTime.now().millisecondsSinceEpoch}'
+              : null;
+          _nickname = (data['nickname'] ?? '使用者').toString();
         });
       }
-    } catch(e) {
+    } catch (e) {
       debugPrint('讀取使用者資料失敗: $e');
     }
   }
@@ -174,25 +361,28 @@ class _WebAdminScreenState extends State<WebAdminScreen> {
     await Supabase.instance.client.auth.signOut();
     if (mounted) {
       Navigator.of(context).pushAndRemoveUntil(
-        MaterialPageRoute(builder: (context) => const RootScreen()),
-        (route) => false,
+        MaterialPageRoute(builder: (BuildContext context) => const RootScreen()),
+        (Route<dynamic> route) => false,
       );
     }
   }
 
   @override
   void dispose() {
-    _loginTimer?.cancel(); 
-    _profileChannel?.unsubscribe(); 
-    // 🎯 已移除舊版 GlobalDeviceState.needsNarrowPush 呼叫，消除編譯錯誤
+    _loginTimer?.cancel();
+    _loginDurationNotifier.dispose();
+    _currentTimeNotifier.dispose();
+    _profileChannel?.unsubscribe();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    final String userEmail = Supabase.instance.client.auth.currentUser?.email ?? '使用者帳號';
+    final String userEmail =
+        Supabase.instance.client.auth.currentUser?.email ?? '使用者帳號';
 
     return Scaffold(
+      backgroundColor: const Color(0xFF090D12),
       body: Stack(
         children: [
           Positioned(
@@ -201,11 +391,10 @@ class _WebAdminScreenState extends State<WebAdminScreen> {
             bottom: 0,
             right: 0,
             child: Container(
-              color: (_selectedIndex == 1 || _selectedIndex == 2 || _selectedIndex == 3) ? Colors.white : Colors.grey.shade100, 
-              child: _buildRightPanelContent(), 
+              color: const Color(0xFF090D12),
+              child: _buildRightPanelContent(),
             ),
           ),
-          
           Positioned(
             left: 0,
             top: 0,
@@ -219,63 +408,127 @@ class _WebAdminScreenState extends State<WebAdminScreen> {
                   colors: [Colors.black, Colors.teal],
                 ),
                 boxShadow: [
-                  BoxShadow(color: Colors.black.withValues(alpha: 0.35), blurRadius: 20, offset: const Offset(8, 0)),
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.35),
+                    blurRadius: 20,
+                    offset: const Offset(8, 0),
+                  ),
                 ],
               ),
-              child: Column(
-                children: [
+              child: Material(
+                type: MaterialType.transparency,
+                child: Column(
+                  children: [
                   const SizedBox(height: 40),
-                  const Text('FTESS Home', style: TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.normal)),
+                  const Text(
+                    'FTESS Home',
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 20,
+                      fontWeight: FontWeight.normal,
+                    ),
+                  ),
                   const SizedBox(height: 4),
-                  Text(_appVersion, style: const TextStyle(color: Colors.tealAccent, fontSize: 11, letterSpacing: 0.5, fontWeight: FontWeight.w600)),
+                  Text(
+                    _appVersion,
+                    style: const TextStyle(
+                      color: Colors.tealAccent,
+                      fontSize: 11,
+                      letterSpacing: 0.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
                   const SizedBox(height: 32),
-                  
                   ListTile(
-                    leading: Icon(Icons.dashboard, color: _selectedIndex == 0 ? Colors.tealAccent : Colors.white),
-                    title: Text('設備列表', style: TextStyle(color: _selectedIndex == 0 ? Colors.tealAccent : Colors.white)),
+                    leading: Icon(
+                      Icons.dashboard,
+                      color:
+                          _selectedIndex == 0 ? Colors.tealAccent : Colors.white,
+                    ),
+                    title: Text(
+                      '設備列表',
+                      style: TextStyle(
+                        color: _selectedIndex == 0
+                            ? Colors.tealAccent
+                            : Colors.white,
+                      ),
+                    ),
                     selected: _selectedIndex == 0,
                     selectedTileColor: Colors.white.withValues(alpha: 0.15),
                     onTap: () {
-                      setState(() { 
-                        _selectedIndex = 0; 
-                        _selectedDeviceDbId = null; 
-                        GlobalDeviceState.clear(); 
+                      setState(() {
+                        _selectedIndex = 0;
+                        _selectedDeviceDbId = null;
+                        GlobalDeviceState.clear();
                       });
                     },
                   ),
                   ListTile(
-                    leading: Icon(Icons.apps_rounded, color: _selectedIndex == 1 ? Colors.tealAccent : Colors.white),
-                    title: Text('系統功能', style: TextStyle(color: _selectedIndex == 1 ? Colors.tealAccent : Colors.white)),
+                    leading: Icon(
+                      Icons.apps_rounded,
+                      color:
+                          _selectedIndex == 1 ? Colors.tealAccent : Colors.white,
+                    ),
+                    title: Text(
+                      '系統功能',
+                      style: TextStyle(
+                        color: _selectedIndex == 1
+                            ? Colors.tealAccent
+                            : Colors.white,
+                      ),
+                    ),
                     selected: _selectedIndex == 1,
                     selectedTileColor: Colors.white.withValues(alpha: 0.15),
                     onTap: () {
-                      setState(() { _selectedIndex = 1; });
+                      setState(() {
+                        _selectedIndex = 1;
+                      });
                     },
                   ),
                   if (_isAdmin)
                     ListTile(
-                      leading: Icon(Icons.settings_applications_rounded, color: _selectedIndex == 2 ? Colors.tealAccent : Colors.white),
-                      title: Text('進階功能', style: TextStyle(color: _selectedIndex == 2 ? Colors.tealAccent : Colors.white)),
+                      leading: Icon(
+                        Icons.settings_applications_rounded,
+                        color: _selectedIndex == 2
+                            ? Colors.tealAccent
+                            : Colors.white,
+                      ),
+                      title: Text(
+                        '進階功能',
+                        style: TextStyle(
+                          color: _selectedIndex == 2
+                              ? Colors.tealAccent
+                              : Colors.white,
+                        ),
+                      ),
                       selected: _selectedIndex == 2,
                       selectedTileColor: Colors.white.withValues(alpha: 0.15),
                       onTap: () {
-                        setState(() { _selectedIndex = 2; });
+                        setState(() {
+                          _selectedIndex = 2;
+                        });
                       },
                     ),
-                  const Spacer(), 
+                  const Spacer(),
                   const Divider(color: Colors.white24, height: 1),
-                  
                   Material(
-                    color: _selectedIndex == 3 ? Colors.white.withValues(alpha: 0.15) : Colors.transparent,
+                    color: _selectedIndex == 3
+                        ? Colors.white.withValues(alpha: 0.15)
+                        : Colors.transparent,
                     child: PopupMenuButton<String>(
                       offset: const Offset(0, -160),
                       position: PopupMenuPosition.over,
-                      color: Colors.white,
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                      onSelected: (value) async {
+                      color: const Color(0xFF18222F),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                        side: BorderSide(
+                          color: Colors.white.withValues(alpha: 0.14),
+                        ),
+                      ),
+                      onSelected: (String value) async {
                         if (value == 'profile') {
                           setState(() {
-                            _selectedIndex = 3; 
+                            _selectedIndex = 3;
                             _selectedDeviceDbId = null;
                             GlobalDeviceState.clear();
                           });
@@ -285,14 +538,24 @@ class _WebAdminScreenState extends State<WebAdminScreen> {
                           await _handleLogout();
                         }
                       },
-                      itemBuilder: (context) => [
+                      itemBuilder: (BuildContext context) => [
                         const PopupMenuItem(
                           value: 'profile',
                           child: Row(
                             children: [
-                              Icon(Icons.person_rounded, color: Colors.teal, size: 20),
+                              Icon(
+                                Icons.person_rounded,
+                                color: Color(0xFF2DD4BF),
+                                size: 20,
+                              ),
                               SizedBox(width: 8),
-                              Text('關於我', style: TextStyle(fontWeight: FontWeight.bold)),
+                              Text(
+                                '關於我',
+                                style: TextStyle(
+                                  fontWeight: FontWeight.bold,
+                                  color: Colors.white,
+                                ),
+                              ),
                             ],
                           ),
                         ),
@@ -300,9 +563,19 @@ class _WebAdminScreenState extends State<WebAdminScreen> {
                           value: 'idle_timeout',
                           child: Row(
                             children: [
-                              Icon(Icons.timer_outlined, color: Colors.amber, size: 20),
+                              Icon(
+                                Icons.timer_outlined,
+                                color: Color(0xFFFBBF24),
+                                size: 20,
+                              ),
                               SizedBox(width: 8),
-                              Text('閒置逾時設定', style: TextStyle(fontWeight: FontWeight.bold)),
+                              Text(
+                                '閒置逾時設定',
+                                style: TextStyle(
+                                  fontWeight: FontWeight.bold,
+                                  color: Colors.white,
+                                ),
+                              ),
                             ],
                           ),
                         ),
@@ -311,33 +584,83 @@ class _WebAdminScreenState extends State<WebAdminScreen> {
                           value: 'logout',
                           child: Row(
                             children: [
-                              Icon(Icons.logout_rounded, color: Colors.redAccent, size: 20),
+                              Icon(
+                                Icons.logout_rounded,
+                                color: Color(0xFFF87171),
+                                size: 20,
+                              ),
                               SizedBox(width: 8),
-                              Text('登出系統', style: TextStyle(color: Colors.redAccent, fontWeight: FontWeight.bold)),
+                              Text(
+                                '登出系統',
+                                style: TextStyle(
+                                  color: Color(0xFFF87171),
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
                             ],
                           ),
                         ),
                       ],
                       child: Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 12.0),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 16.0,
+                          vertical: 12.0,
+                        ),
                         child: Row(
                           children: [
                             CircleAvatar(
                               radius: 16,
                               backgroundColor: Colors.white24,
-                              backgroundImage: _avatarUrl != null ? NetworkImage(_avatarUrl!) : null,
-                              child: _avatarUrl == null ? const Icon(Icons.person, size: 20, color: Colors.white) : null,
+                              backgroundImage: _avatarUrl != null
+                                  ? NetworkImage(_avatarUrl!)
+                                  : null,
+                              child: _avatarUrl == null
+                                  ? const Icon(
+                                      Icons.person,
+                                      size: 20,
+                                      color: Colors.white,
+                                    )
+                                  : null,
                             ),
                             const SizedBox(width: 12),
                             Expanded(
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  Text(userEmail, style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.bold), overflow: TextOverflow.ellipsis),
+                                  Text(
+                                    userEmail,
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.bold,
+                                    ),
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
                                   const SizedBox(height: 4),
-                                  Text(_userRole, style: const TextStyle(color: Colors.white70, fontSize: 11)),
+                                  Text(
+                                    _userRole,
+                                    style: const TextStyle(
+                                      color: Colors.white70,
+                                      fontSize: 11,
+                                    ),
+                                  ),
                                   const SizedBox(height: 2),
-                                  Text('已登入時間: $_loginDurationStr', style: const TextStyle(color: Colors.tealAccent, fontSize: 10)),
+                                  ValueListenableBuilder<String>(
+                                    valueListenable: _loginDurationNotifier,
+                                    builder: (
+                                      BuildContext context,
+                                      String durationStr,
+                                      _,
+                                    ) {
+                                      return Text(
+                                        '已登入時間: $durationStr',
+                                        style: const TextStyle(
+                                          color: Colors.tealAccent,
+                                          fontSize: 10,
+                                        ),
+                                      );
+                                    },
+                                  ),
                                 ],
                               ),
                             ),
@@ -346,18 +669,22 @@ class _WebAdminScreenState extends State<WebAdminScreen> {
                       ),
                     ),
                   ),
-
                   const Divider(color: Colors.white24, height: 1),
                   Padding(
                     padding: const EdgeInsets.symmetric(vertical: 12),
-                    child: Text(
-                      _currentTimeStr,
-                      style: const TextStyle(
-                        color: Colors.white54, 
-                        fontSize: 11, 
-                        letterSpacing: 1.5,
-                        fontFamily: 'Courier', 
-                      ),
+                    child: ValueListenableBuilder<String>(
+                      valueListenable: _currentTimeNotifier,
+                      builder: (BuildContext context, String timeStr, _) {
+                        return Text(
+                          timeStr,
+                          style: const TextStyle(
+                            color: Colors.white54,
+                            fontSize: 11,
+                            letterSpacing: 1.5,
+                            fontFamily: 'Courier',
+                          ),
+                        );
+                      },
                     ),
                   ),
                   const SizedBox(height: 4),
@@ -365,55 +692,59 @@ class _WebAdminScreenState extends State<WebAdminScreen> {
               ),
             ),
           ),
-        ],
-      ),
-    );
+        ),
+      ],
+    ),
+  );
   }
 
   Widget _buildRightPanelContent() {
     if (_selectedIndex == 3) {
       return Navigator(
         key: const ValueKey('web_profile_nav'),
-        onGenerateRoute: (settings) => MaterialPageRoute(
-          builder: (context) => ProfileScreen(
+        onGenerateRoute: (RouteSettings settings) => MaterialPageRoute(
+          builder: (BuildContext context) => ProfileScreen(
             nickname: _nickname,
             accountType: _userRole,
             userEmail: Supabase.instance.client.auth.currentUser?.email ?? '',
             avatarUrl: _avatarUrl,
             onLogout: _handleLogout,
-            onProfileDataChanged: _fetchUserProfile, 
+            onProfileDataChanged: _fetchUserProfile,
           ),
         ),
       );
     }
     if (_selectedIndex == 2 && _isAdmin) {
-      return _buildAdvancedFeaturesView(); 
+      return _buildAdvancedFeaturesView();
     }
     if (_selectedIndex == 1) {
-      return _buildSystemSettingsView(); 
+      return _buildSystemSettingsView();
     }
 
     if (_selectedDeviceDbId != null) {
-      // 🎯 使用局部 Navigator 包裝逆變器儀表板，讓網頁版點擊「電價方案」或「時間電價排程」時，
-      // 頁面也只會在右側區域內開啟，不會覆蓋左側的深色管理選單！
       return Navigator(
         key: ValueKey('web_nav_$_selectedDeviceDbId'),
-        onGenerateRoute: (settings) {
+        onGenerateRoute: (RouteSettings settings) {
           return MaterialPageRoute(
-            builder: (context) => InnerDashboardNavigation(
+            builder: (BuildContext context) => InnerDashboardNavigation(
               customInverterName: _selectedDeviceName,
               isInverterOnline: _selectedDeviceIsOnline,
               deviceDbId: _selectedDeviceDbId!,
-              inverterSn: _selectedDeviceSn, 
-              accountType: _userRole, 
+              inverterSn: _selectedDeviceSn,
+              accountType: _userRole,
             ),
           );
         },
       );
     } else {
       return DeviceListScreen(
-        accountType: _userRole, 
-        onSelectedInverterChanged: (String deviceDbId, bool isOnline, String customName, String sn) {
+        accountType: _userRole,
+        onSelectedInverterChanged: (
+          String deviceDbId,
+          bool isOnline,
+          String customName,
+          String sn,
+        ) {
           setState(() {
             _selectedDeviceDbId = deviceDbId;
             _selectedDeviceIsOnline = isOnline;
@@ -425,113 +756,143 @@ class _WebAdminScreenState extends State<WebAdminScreen> {
     }
   }
 
-  Widget _buildSystemSettingsView() {
-    return SingleChildScrollView(
-      padding: const EdgeInsets.all(40.0),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const Text('系統功能', style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold, color: Colors.black87)),
-          const SizedBox(height: 40),
-          
-          Wrap(
-            spacing: 24, 
-            runSpacing: 24, 
-            children: [
-              _buildSettingCard(
-                title: '系統紀錄',
-                subtitle: '匯出指定時段的設備運作數據',
-                icon: Icons.history_edu_rounded,
-                color: Colors.purple,
-                onTap: () => _showExportLogsDialog(),
-              ),
-              ValueListenableBuilder<int>(
-                valueListenable: WebSessionTimeoutListener.timeoutMinutesNotifier,
-                builder: (context, currentMinutes, _) {
-                  final bool isPresentationMode = currentMinutes <= 0;
-                  // 🎯 靜態展示模式顯示綠色 (Colors.teal)，一般計時模式顯示橘色 (Colors.orange.shade800)
-                  // 💡 若想固定單一顏色，直接將下方 accentColor 改為 Colors.teal 或 Colors.orange.shade800 即可
-                  final Color accentColor = isPresentationMode ? Colors.teal : Colors.orange.shade800;
-
-                  return _buildSettingCard(
-                    title: '閒置逾時設定',
-                    subtitle: '自訂未操作自動登出時間',
-                    statusText: '目前：${WebSessionTimeoutListener.formatTimeoutLabel(currentMinutes)}',
-                    statusColor: accentColor,
-                    icon: isPresentationMode ? Icons.tv_rounded : Icons.timer_outlined,
-                    color: accentColor,
-                    onTap: () => _showIdleTimeoutSettingsDialog(),
-                  );
-                },
-              ),
-            ],
+  // 🎯 與 DeviceListScreen 完全一致的 Scaffold + AppBar + 曜石黑漸層結構（零像素偏差）
+  Widget _buildDarkFeaturePageLayout({
+    required String title,
+    required List<Widget> cards,
+  }) {
+    return Scaffold(
+      backgroundColor: Colors.black,
+      appBar: AppBar(
+        automaticallyImplyLeading: false,
+        centerTitle: false, // 👈 補上這一行，強制靠左與「設備列表」完全切齊
+        title: Text(
+          title,
+          style: const TextStyle(
+            color: Colors.white,
+            fontSize: 16,
+            fontWeight: FontWeight.bold,
           ),
-        ],
+        ),
+        backgroundColor: const Color(0xFF0F141C).withValues(alpha: 0.92),
+        surfaceTintColor: Colors.transparent,
+        elevation: 0,
+      ),
+      body: SizedBox.expand(
+        child: DecoratedBox(
+          decoration: const BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: [
+                Color(0xFF0A0E14),
+                Color(0xFF030406),
+              ],
+            ),
+          ),
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
+            child: Wrap(
+              spacing: 16,
+              runSpacing: 16,
+              children: cards,
+            ),
+          ),
+        ),
       ),
     );
   }
 
+  Widget _buildSystemSettingsView() {
+    return _buildDarkFeaturePageLayout(
+      title: '系統功能',
+      cards: [
+        _buildSettingCard(
+          title: '系統紀錄',
+          subtitle: '匯出指定時段的設備運作數據 (.CSV)',
+          icon: Icons.history_edu_rounded,
+          color: const Color(0xFFC084FC),
+          onTap: () => _showExportLogsDialog(),
+        ),
+        ValueListenableBuilder<int>(
+          valueListenable: WebSessionTimeoutListener.timeoutMinutesNotifier,
+          builder: (BuildContext context, int currentMinutes, _) {
+            final bool isPresentationMode = currentMinutes <= 0;
+            final Color accentColor = isPresentationMode
+                ? const Color(0xFF2DD4BF)
+                : const Color(0xFFFBBF24);
+
+            return _buildSettingCard(
+              title: '閒置逾時設定',
+              subtitle: '自訂未操作自動登出等待時間',
+              statusText:
+                  '目前：${WebSessionTimeoutListener.formatTimeoutLabel(currentMinutes)}',
+              statusColor: accentColor,
+              icon: isPresentationMode
+                  ? Icons.tv_rounded
+                  : Icons.timer_outlined,
+              color: accentColor,
+              onTap: () => _showIdleTimeoutSettingsDialog(),
+            );
+          },
+        ),
+      ],
+    );
+  }
+
   Widget _buildAdvancedFeaturesView() {
-    return SingleChildScrollView(
-      padding: const EdgeInsets.all(40.0),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const Text('進階功能', style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold, color: Colors.black87)),
-          const SizedBox(height: 40),
-          
-          Wrap(
-            spacing: 24, 
-            runSpacing: 24, 
-            children: [
-              _buildSettingCard(
-                title: '使用者操作紀錄',
-                subtitle: '查詢全站使用者的操作紀錄',
-                icon: Icons.manage_search_rounded,
-                color: Colors.indigo,
-                onTap: () => _showAuditLogsDialog(),
-              ),
-              if (_isRoot)
-                _buildSettingCard(
-                  title: '管理員權限',
-                  subtitle: '指派或撤銷系統管理員身分',
-                  icon: Icons.admin_panel_settings_rounded,
-                  color: Colors.blueAccent,
-                  onTap: () => _showAdminPromotionDialog(),
-                ),
-              _buildSettingCard(
-                title: '全域公告',
-                subtitle: '發送重要官方通知及管理歷史資訊',
-                icon: Icons.campaign_rounded,
-                color: Colors.orange,
-                onTap: () => _showGlobalPushDialog(),
-              ),
-              _buildSettingCard(
-                title: '遠端偵錯',
-                subtitle: '逆變器遠端指令發送與回傳結果檢視',
-                icon: Icons.terminal_rounded,
-                color: Colors.teal,
-                onTap: () => _showRemoteDiagnosticsDialog(),
-              ),
-              _buildSettingCard(
-                title: 'DTU連線狀態',
-                subtitle: '檢視所有DTU連線狀態與心跳訊號',
-                icon: Icons.hub_rounded,
-                color: Colors.cyan.shade700,
-                onTap: () => _showDtuConnectionStatusDialog(),
-              ),
-              if (_isRoot)
-                _buildSettingCard(
-                  title: '設備所有權強制移轉',
-                  subtitle: '強制轉移指定設備之所有權',
-                  icon: Icons.gavel_rounded,
-                  color: Colors.redAccent,
-                  onTap: () => _showForceTransferDialog(),
-                ),
-            ],
+    return _buildDarkFeaturePageLayout(
+      title: '進階功能',
+      cards: [
+        _buildSettingCard(
+          title: '使用者操作紀錄',
+          subtitle: '查詢與匯出全站使用者的操作稽核紀錄',
+          icon: Icons.manage_search_rounded,
+          color: const Color(0xFF818CF8),
+          onTap: () => _showAuditLogsDialog(),
+        ),
+        if (_isRoot)
+          _buildSettingCard(
+            title: '管理員權限',
+            subtitle: '指派、升降級或撤銷系統管理員身分',
+            icon: Icons.admin_panel_settings_rounded,
+            color: const Color(0xFF60A5FA),
+            badgeLabel: 'ROOT',
+            badgeColor: const Color(0xFFF87171),
+            onTap: () => _showAdminPromotionDialog(),
           ),
-        ],
-      ),
+        _buildSettingCard(
+          title: '全域公告',
+          subtitle: '發送重要官方推播通知及管理歷史公告',
+          icon: Icons.campaign_rounded,
+          color: const Color(0xFFFBBF24),
+          onTap: () => _showGlobalPushDialog(),
+        ),
+        _buildSettingCard(
+          title: '遠端偵錯',
+          subtitle: '逆變器遠端指令發送與即時回傳檢視',
+          icon: Icons.terminal_rounded,
+          color: const Color(0xFF2DD4BF),
+          onTap: () => _showRemoteDiagnosticsDialog(),
+        ),
+        _buildSettingCard(
+          title: 'DTU連線狀態',
+          subtitle: '檢視所有 DTU 連線狀態與心跳訊號',
+          icon: Icons.hub_rounded,
+          color: const Color(0xFF38BDF8),
+          onTap: () => _showDtuConnectionStatusDialog(),
+        ),
+        if (_isRoot)
+          _buildSettingCard(
+            title: '設備所有權強制移轉',
+            subtitle: '強制轉移指定設備所有權並清除分享紀錄',
+            icon: Icons.gavel_rounded,
+            color: const Color(0xFFF87171),
+            badgeLabel: 'ROOT',
+            badgeColor: const Color(0xFFF87171),
+            onTap: () => _showForceTransferDialog(),
+          ),
+      ],
     );
   }
 
@@ -543,52 +904,142 @@ class _WebAdminScreenState extends State<WebAdminScreen> {
     required VoidCallback onTap,
     String? statusText,
     Color? statusColor,
+    String? badgeLabel,
+    Color? badgeColor,
   }) {
+    final Color effectiveStatusColor = statusColor ?? const Color(0xFF2DD4BF);
+    final Color effectiveBadgeColor = badgeColor ?? color;
+
     return Container(
-      width: 300,
-      constraints: const BoxConstraints(minHeight: 212), // 🎯 統一卡片高度，確保單行與雙行說明卡片大小完全一致
+      width: 340,
+      constraints: const BoxConstraints(minHeight: 152),
       decoration: BoxDecoration(
-        color: Colors.white,
+        color: const Color(0xFF1C232E),
         borderRadius: BorderRadius.circular(16),
+        border: Border.all(
+          color: Colors.white.withValues(alpha: 0.10),
+          width: 1,
+        ),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withValues(alpha: 0.08), 
-            blurRadius: 15, 
-            offset: const Offset(0, 5), 
+            color: Colors.black.withValues(alpha: 0.28),
+            blurRadius: 12,
+            offset: const Offset(0, 4),
           ),
         ],
       ),
       child: Material(
-        color: Colors.transparent, 
+        color: Colors.transparent,
         child: InkWell(
           onTap: onTap,
           borderRadius: BorderRadius.circular(16),
+          hoverColor: Colors.white.withValues(alpha: 0.04),
+          splashColor: color.withValues(alpha: 0.10),
+          highlightColor: Colors.white.withValues(alpha: 0.03),
           child: Padding(
-            padding: const EdgeInsets.all(24),
+            padding: const EdgeInsets.all(18),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Container(
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: color.withValues(alpha: 0.15),
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: Icon(icon, size: 32, color: color),
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Container(
+                          width: 42,
+                          height: 42,
+                          decoration: BoxDecoration(
+                            color: color.withValues(alpha: 0.14),
+                            borderRadius: BorderRadius.circular(11),
+                            border: Border.all(
+                              color: color.withValues(alpha: 0.30),
+                              width: 1,
+                            ),
+                          ),
+                          child: Icon(icon, size: 22, color: color),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Text(
+                            title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.bold,
+                              color: Colors.white,
+                              letterSpacing: 0.2,
+                            ),
+                          ),
+                        ),
+                        if (badgeLabel != null) ...[
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color:
+                                  effectiveBadgeColor.withValues(alpha: 0.14),
+                              borderRadius: BorderRadius.circular(5),
+                              border: Border.all(
+                                color:
+                                    effectiveBadgeColor.withValues(alpha: 0.40),
+                              ),
+                            ),
+                            child: Text(
+                              badgeLabel,
+                              style: TextStyle(
+                                fontSize: 10,
+                                fontWeight: FontWeight.w800,
+                                color: effectiveBadgeColor,
+                                letterSpacing: 0.4,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                        ],
+                        const Icon(
+                          Icons.chevron_right_rounded,
+                          size: 20,
+                          color: Colors.white38,
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 14),
+                    Text(
+                      subtitle,
+                      style: const TextStyle(
+                        fontSize: 13,
+                        color: _kGlassMutedText,
+                        height: 1.45,
+                      ),
+                    ),
+                  ],
                 ),
-                const SizedBox(height: 24),
-                Text(title, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Colors.black87)),
-                const SizedBox(height: 8),
-                Text(subtitle, style: const TextStyle(fontSize: 13, color: Colors.black54, height: 1.5)),
                 if (statusText != null) ...[
-                  const SizedBox(height: 4),
-                  Text(
-                    statusText,
-                    style: TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.bold,
-                      color: statusColor ?? Colors.teal,
-                      height: 1.4,
+                  const SizedBox(height: 12),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 9,
+                      vertical: 4,
+                    ),
+                    decoration: BoxDecoration(
+                      color: effectiveStatusColor.withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(6),
+                      border: Border.all(
+                        color: effectiveStatusColor.withValues(alpha: 0.35),
+                      ),
+                    ),
+                    child: Text(
+                      statusText,
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.bold,
+                        color: effectiveStatusColor,
+                      ),
                     ),
                   ),
                 ],
@@ -600,36 +1051,75 @@ class _WebAdminScreenState extends State<WebAdminScreen> {
     );
   }
 
+  // ─────────────────────────────────────────────────────────
+  // 1. 使用者操作紀錄（深色毛玻璃版）
+  // ─────────────────────────────────────────────────────────
   void _showAuditLogsDialog() {
-    final TextEditingController emailFilterController = TextEditingController();
+    final TextEditingController searchController = TextEditingController();
     bool isLoading = true;
     bool isDownloading = false;
-    List<dynamic> logs = [];
+    String categoryFilter = 'all';
+    List<_DiagDeviceMap> logs = [];
     bool isInitialized = false;
+
+    const Color accentIndigo = Color(0xFF818CF8);
+
+    String classifyAction(String action) {
+      if (action.contains('刪除') ||
+          action.contains('強制移轉') ||
+          action.contains('踢除') ||
+          action.contains('註銷')) {
+        return 'danger';
+      }
+      if (action.contains('權限')) return 'role';
+      if (action.contains('登入') || action.contains('登出')) return 'auth';
+      if (action.contains('設備') ||
+          action.contains('參數') ||
+          action.contains('電價') ||
+          action.contains('排程') ||
+          action.contains('備援') ||
+          action.contains('區域') ||
+          action.contains('電池')) {
+        return 'device';
+      }
+      return 'other';
+    }
+
+    Color colorForCategory(String cat) {
+      switch (cat) {
+        case 'auth':
+          return const Color(0xFF2DD4BF);
+        case 'device':
+          return const Color(0xFFFBBF24);
+        case 'role':
+          return const Color(0xFF60A5FA);
+        case 'danger':
+          return const Color(0xFFF87171);
+        default:
+          return const Color(0xFF94A3B8);
+      }
+    }
 
     showDialog(
       context: context,
       barrierDismissible: false,
-      builder: (dialogContext) => StatefulBuilder(
-        builder: (context, setDialogState) {
-          
+      barrierColor: Colors.black.withValues(alpha: 0.55),
+      builder: (BuildContext dialogContext) => StatefulBuilder(
+        builder: (BuildContext context, StateSetter setDialogState) {
           Future<void> loadData() async {
             setDialogState(() => isLoading = true);
             try {
-              var query = Supabase.instance.client
+              final dynamic data = await Supabase.instance.client
                   .from('user_activity_logs')
-                  .select();
+                  .select()
+                  .order('created_at', ascending: false)
+                  .limit(1000);
 
-              final filterText = emailFilterController.text.trim();
-              if (filterText.isNotEmpty) {
-                query = query.ilike('user_email', '%$filterText%');
-              }
-
-              final data = await query.order('created_at', ascending: false).limit(1000);
-              
-              if (dialogContext.mounted) {
+              if (dialogContext.mounted && data is List) {
                 setDialogState(() {
-                  logs = data;
+                  logs = data
+                      .map((dynamic e) => _DiagDeviceMap.from(e as Map))
+                      .toList();
                   isLoading = false;
                 });
               }
@@ -648,195 +1138,673 @@ class _WebAdminScreenState extends State<WebAdminScreen> {
             });
           }
 
-          return AlertDialog(
-            backgroundColor: Colors.white,
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-            title: Row(
-              children: [
-                const Icon(Icons.manage_search_rounded, color: Colors.indigo, size: 28),
-                const SizedBox(width: 8),
-                const Expanded(
-                  child: Text('使用者操作紀錄', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18))
+          final String keyword = searchController.text.trim().toLowerCase();
+
+          final List<_DiagDeviceMap> keywordMatched = logs.where(
+            (_DiagDeviceMap log) {
+              if (keyword.isEmpty) return true;
+              final String email =
+                  (log['user_email'] ?? '').toString().toLowerCase();
+              final String action =
+                  (log['action'] ?? '').toString().toLowerCase();
+              final String details =
+                  (log['details'] ?? '').toString().toLowerCase();
+              return email.contains(keyword) ||
+                  action.contains(keyword) ||
+                  details.contains(keyword);
+            },
+          ).toList();
+
+          final int totalCount = keywordMatched.length;
+          final int authCount = keywordMatched
+              .where(
+                (_DiagDeviceMap l) =>
+                    classifyAction((l['action'] ?? '').toString()) == 'auth',
+              )
+              .length;
+          final int deviceCount = keywordMatched
+              .where(
+                (_DiagDeviceMap l) =>
+                    classifyAction((l['action'] ?? '').toString()) == 'device',
+              )
+              .length;
+          final int roleCount = keywordMatched
+              .where(
+                (_DiagDeviceMap l) =>
+                    classifyAction((l['action'] ?? '').toString()) == 'role',
+              )
+              .length;
+          final int dangerCount = keywordMatched
+              .where(
+                (_DiagDeviceMap l) =>
+                    classifyAction((l['action'] ?? '').toString()) == 'danger',
+              )
+              .length;
+
+          final List<_DiagDeviceMap> filteredLogs = keywordMatched.where(
+            (_DiagDeviceMap log) {
+              if (categoryFilter == 'all') return true;
+              return classifyAction((log['action'] ?? '').toString()) ==
+                  categoryFilter;
+            },
+          ).toList();
+
+          Widget buildFilterChip({
+            required String keyVal,
+            required String label,
+            required int count,
+            required Color activeColor,
+          }) {
+            final bool selected = categoryFilter == keyVal;
+            return ChoiceChip(
+              visualDensity: VisualDensity.compact,
+              label: Text(
+                '$label ($count)',
+                style: TextStyle(
+                  color: selected ? Colors.white : Colors.white70,
+                  fontWeight: FontWeight.bold,
+                  fontSize: 12,
                 ),
-                ElevatedButton.icon(
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: Colors.green,
-                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                    elevation: 0,
-                  ),
-                  onPressed: isDownloading || logs.isEmpty ? null : () async {
-                    setDialogState(() => isDownloading = true);
-                    try {
-                      List<String> headers = ['時間', '使用者帳號', '操作類型', '詳細內容'];
-                      List<String> csvRows = [headers.join(',')];
+              ),
+              selected: selected,
+              selectedColor: activeColor.withValues(alpha: 0.28),
+              backgroundColor: _kGlassSurfaceBg,
+              showCheckmark: false,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(8),
+                side: BorderSide(
+                  color: selected
+                      ? activeColor.withValues(alpha: 0.75)
+                      : Colors.white.withValues(alpha: 0.12),
+                ),
+              ),
+              onSelected: (_) => setDialogState(() => categoryFilter = keyVal),
+            );
+          }
 
-                      for (var log in logs) {
-                        final DateTime time = DateTime.parse(log['created_at']).toLocal();
-                        final String timeStr = "${time.year}/${time.month.toString().padLeft(2,'0')}/${time.day.toString().padLeft(2,'0')} ${time.hour.toString().padLeft(2,'0')}:${time.minute.toString().padLeft(2,'0')}";
-                        
-                        String details = log['details']?.toString().replaceAll('"', '""') ?? '';
-                        if (details.contains(',')) details = '"$details"';
+          return _buildFrostedDarkDialog(
+            maxWidth: 1020,
+            maxHeight: 620,
+            padding: const EdgeInsets.fromLTRB(22, 16, 22, 18),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    const Icon(
+                      Icons.manage_search_rounded,
+                      color: accentIndigo,
+                      size: 22,
+                    ),
+                    const SizedBox(width: 8),
+                    const Text(
+                      '使用者操作紀錄',
+                      style: TextStyle(
+                        fontWeight: FontWeight.bold,
+                        fontSize: 17,
+                        color: Colors.white,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    const Text(
+                      '最近 1,000 筆',
+                      style: TextStyle(fontSize: 12, color: Colors.white38),
+                    ),
+                    const Spacer(),
+                    OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: const Color(0xFF2DD4BF),
+                        side: BorderSide(
+                          color:
+                              const Color(0xFF2DD4BF).withValues(alpha: 0.45),
+                        ),
+                        backgroundColor:
+                            const Color(0xFF2DD4BF).withValues(alpha: 0.08),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 9,
+                        ),
+                        minimumSize: Size.zero,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                      ),
+                      onPressed: (isDownloading || filteredLogs.isEmpty)
+                          ? null
+                          : () async {
+                              setDialogState(() => isDownloading = true);
+                              try {
+                                const List<String> headers = [
+                                  '時間',
+                                  '使用者帳號',
+                                  '操作類型',
+                                  '詳細內容',
+                                ];
+                                final List<String> csvRows = [
+                                  headers.join(','),
+                                ];
 
-                        csvRows.add([
-                          timeStr,
-                          log['user_email'],
-                          log['action'],
-                          details
-                        ].join(','));
-                      }
+                                for (final _DiagDeviceMap log in filteredLogs) {
+                                  final DateTime time = DateTime.parse(
+                                    log['created_at'].toString(),
+                                  ).toLocal();
+                                  final String timeStr =
+                                      '${time.year}/${time.month.toString().padLeft(2, '0')}/${time.day.toString().padLeft(2, '0')} '
+                                      '${time.hour.toString().padLeft(2, '0')}:${time.minute.toString().padLeft(2, '0')}:${time.second.toString().padLeft(2, '0')}';
 
-                      String csvContent = '\uFEFF${csvRows.join('\n')}'; 
-                      final bytes = utf8.encode(csvContent);
+                                  String details = log['details']
+                                          ?.toString()
+                                          .replaceAll('"', '""') ??
+                                      '';
+                                  if (details.contains(',') ||
+                                      details.contains('\n')) {
+                                    details = '"$details"';
+                                  }
 
-                      if (kIsWeb) {
-                        html.AnchorElement(href: html.Url.createObjectUrlFromBlob(html.Blob([bytes])))
-                          ..setAttribute("download", "FTESS_系統操作紀錄.csv")
-                          ..click();
-                      }
+                                  csvRows.add(
+                                    [
+                                      timeStr,
+                                      (log['user_email'] ?? '').toString(),
+                                      (log['action'] ?? '').toString(),
+                                      details,
+                                    ].join(','),
+                                  );
+                                }
 
-                      if (context.mounted) {
-                        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('✅ 操作紀錄已成功匯出！'), backgroundColor: Colors.teal));
-                      }
-                    } catch (e) {
-                      if (context.mounted) {
-                        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('匯出失敗: $e'), backgroundColor: Colors.redAccent));
-                      }
-                    } finally {
-                      if (dialogContext.mounted) {
-                        setDialogState(() => isDownloading = false);
-                      }
-                    }
-                  },
-                  icon: isDownloading 
-                      ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2))
-                      : const Icon(Icons.download_rounded, size: 16, color: Colors.white),
-                  label: const Text('匯出 CSV', style: TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.bold)),
+                                final String csvContent =
+                                    '\uFEFF${csvRows.join('\n')}';
+                                final List<int> bytes = utf8.encode(csvContent);
+
+                                if (kIsWeb) {
+                                  html.AnchorElement(
+                                    href: html.Url.createObjectUrlFromBlob(
+                                      html.Blob([bytes]),
+                                    ),
+                                  )
+                                    ..setAttribute(
+                                      'download',
+                                      'FTESS_系統操作紀錄.csv',
+                                    )
+                                    ..click();
+                                }
+
+                                if (context.mounted) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    const SnackBar(
+                                      content: Text('✅ 操作紀錄已成功匯出 CSV！'),
+                                      backgroundColor: Colors.teal,
+                                    ),
+                                  );
+                                }
+                              } catch (e) {
+                                if (context.mounted) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(
+                                      content: Text('匯出失敗: $e'),
+                                      backgroundColor: Colors.redAccent,
+                                    ),
+                                  );
+                                }
+                              } finally {
+                                if (dialogContext.mounted) {
+                                  setDialogState(() => isDownloading = false);
+                                }
+                              }
+                            },
+                      icon: isDownloading
+                          ? const SizedBox(
+                              width: 13,
+                              height: 13,
+                              child: CircularProgressIndicator(
+                                color: Color(0xFF2DD4BF),
+                                strokeWidth: 2,
+                              ),
+                            )
+                          : const Icon(Icons.download_rounded, size: 15),
+                      label: const Text(
+                        '匯出 CSV',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    ElevatedButton.icon(
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: const Color(0xFF4F46E5),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 9,
+                        ),
+                        minimumSize: Size.zero,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        elevation: 0,
+                      ),
+                      onPressed: isLoading ? null : () => loadData(),
+                      icon: isLoading
+                          ? const SizedBox(
+                              width: 13,
+                              height: 13,
+                              child: CircularProgressIndicator(
+                                color: Colors.white,
+                                strokeWidth: 2,
+                              ),
+                            )
+                          : const Icon(
+                              Icons.refresh_rounded,
+                              size: 15,
+                              color: Colors.white,
+                            ),
+                      label: const Text(
+                        '刷新',
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontSize: 12,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    IconButton(
+                      tooltip: '關閉',
+                      visualDensity: VisualDensity.compact,
+                      onPressed: () => Navigator.pop(dialogContext),
+                      icon: const Icon(
+                        Icons.close_rounded,
+                        color: Colors.white54,
+                        size: 20,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    Wrap(
+                      spacing: 6,
+                      children: [
+                        buildFilterChip(
+                          keyVal: 'all',
+                          label: '全部',
+                          count: totalCount,
+                          activeColor: accentIndigo,
+                        ),
+                        buildFilterChip(
+                          keyVal: 'auth',
+                          label: '登入登出',
+                          count: authCount,
+                          activeColor: const Color(0xFF2DD4BF),
+                        ),
+                        buildFilterChip(
+                          keyVal: 'device',
+                          label: '設備設定',
+                          count: deviceCount,
+                          activeColor: const Color(0xFFFBBF24),
+                        ),
+                        buildFilterChip(
+                          keyVal: 'role',
+                          label: '權限異動',
+                          count: roleCount,
+                          activeColor: const Color(0xFF60A5FA),
+                        ),
+                        buildFilterChip(
+                          keyVal: 'danger',
+                          label: '危險操作',
+                          count: dangerCount,
+                          activeColor: const Color(0xFFF87171),
+                        ),
+                      ],
+                    ),
+                    const Spacer(),
+                    SizedBox(
+                      width: 250,
+                      child: TextField(
+                        controller: searchController,
+                        onChanged: (_) => setDialogState(() {}),
+                        onSubmitted: (_) => loadData(),
+                        style: const TextStyle(
+                          fontSize: 12.5,
+                          color: Colors.white,
+                        ),
+                        cursorColor: accentIndigo,
+                        decoration: _frostedInputDecoration(
+                          hintText: '搜尋帳號、動作或內容...',
+                          accentColor: accentIndigo,
+                          contentPadding: const EdgeInsets.symmetric(
+                            vertical: 9,
+                            horizontal: 10,
+                          ),
+                          prefixIcon: const Icon(
+                            Icons.search_rounded,
+                            color: accentIndigo,
+                            size: 18,
+                          ),
+                          suffixIcon: searchController.text.isNotEmpty
+                              ? IconButton(
+                                  icon: const Icon(
+                                    Icons.clear_rounded,
+                                    size: 15,
+                                    color: Colors.white54,
+                                  ),
+                                  onPressed: () {
+                                    searchController.clear();
+                                    setDialogState(() {});
+                                  },
+                                )
+                              : null,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                Expanded(
+                  child: isLoading
+                      ? const Center(
+                          child: CircularProgressIndicator(color: accentIndigo),
+                        )
+                      : filteredLogs.isEmpty
+                          ? const Center(
+                              child: Text(
+                                '查無符合條件的操作紀錄',
+                                style: TextStyle(
+                                  color: Colors.white38,
+                                  fontSize: 13.5,
+                                ),
+                              ),
+                            )
+                          : Container(
+                              decoration: BoxDecoration(
+                                border: Border.all(
+                                  color: Colors.white.withValues(alpha: 0.10),
+                                ),
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              child: ClipRRect(
+                                borderRadius: BorderRadius.circular(10),
+                                child: Column(
+                                  children: [
+                                    Container(
+                                      color: _kGlassTableHeaderBg,
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 14,
+                                        vertical: 10,
+                                      ),
+                                      child: const Row(
+                                        children: [
+                                          SizedBox(
+                                            width: 124,
+                                            child: Text(
+                                              '操作類型',
+                                              maxLines: 1,
+                                              style: TextStyle(
+                                                fontWeight: FontWeight.bold,
+                                                fontSize: 12,
+                                                color: _kGlassMutedText,
+                                              ),
+                                            ),
+                                          ),
+                                          Expanded(
+                                            flex: 3,
+                                            child: Text(
+                                              '使用者帳號',
+                                              maxLines: 1,
+                                              style: TextStyle(
+                                                fontWeight: FontWeight.bold,
+                                                fontSize: 12,
+                                                color: _kGlassMutedText,
+                                              ),
+                                            ),
+                                          ),
+                                          Expanded(
+                                            flex: 5,
+                                            child: Text(
+                                              '詳細內容',
+                                              maxLines: 1,
+                                              style: TextStyle(
+                                                fontWeight: FontWeight.bold,
+                                                fontSize: 12,
+                                                color: _kGlassMutedText,
+                                              ),
+                                            ),
+                                          ),
+                                          SizedBox(
+                                            width: 148,
+                                            child: Text(
+                                              '紀錄時間',
+                                              maxLines: 1,
+                                              textAlign: TextAlign.right,
+                                              style: TextStyle(
+                                                fontWeight: FontWeight.bold,
+                                                fontSize: 12,
+                                                color: _kGlassMutedText,
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                    Divider(
+                                      height: 1,
+                                      color:
+                                          Colors.white.withValues(alpha: 0.08),
+                                    ),
+                                    Expanded(
+                                      child: ListView.separated(
+                                        itemCount: filteredLogs.length,
+                                        separatorBuilder: (_, _) => Divider(
+                                          height: 1,
+                                          color: Colors.white
+                                              .withValues(alpha: 0.06),
+                                        ),
+                                        itemBuilder: (
+                                          BuildContext context,
+                                          int index,
+                                        ) {
+                                          final _DiagDeviceMap log =
+                                              filteredLogs[index];
+                                          final String actionStr =
+                                              (log['action'] ?? '--')
+                                                  .toString();
+                                          final String emailStr =
+                                              (log['user_email'] ?? '--')
+                                                  .toString();
+                                          final String detailStr =
+                                              (log['details'] ?? '--')
+                                                  .toString();
+
+                                          final DateTime time = DateTime.parse(
+                                            log['created_at'].toString(),
+                                          ).toLocal();
+                                          final String timeStr =
+                                              '${time.year}/${time.month.toString().padLeft(2, '0')}/${time.day.toString().padLeft(2, '0')} '
+                                              '${time.hour.toString().padLeft(2, '0')}:${time.minute.toString().padLeft(2, '0')}:${time.second.toString().padLeft(2, '0')}';
+
+                                          final String cat =
+                                              classifyAction(actionStr);
+                                          final Color badgeColor =
+                                              colorForCategory(cat);
+
+                                          return Container(
+                                            color: index.isEven
+                                                ? _kGlassRowEvenBg
+                                                : _kGlassRowOddBg,
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 14,
+                                              vertical: 9.5,
+                                            ),
+                                            child: Row(
+                                              children: [
+                                                SizedBox(
+                                                  width: 124,
+                                                  child: Align(
+                                                    alignment:
+                                                        Alignment.centerLeft,
+                                                    child: Container(
+                                                      padding: const EdgeInsets
+                                                          .symmetric(
+                                                        horizontal: 8,
+                                                        vertical: 3,
+                                                      ),
+                                                      decoration: BoxDecoration(
+                                                        color: badgeColor
+                                                            .withValues(
+                                                              alpha: 0.14,
+                                                            ),
+                                                        borderRadius:
+                                                            BorderRadius
+                                                                .circular(6),
+                                                        border: Border.all(
+                                                          color: badgeColor
+                                                              .withValues(
+                                                                alpha: 0.42,
+                                                              ),
+                                                        ),
+                                                      ),
+                                                      child: Text(
+                                                        actionStr,
+                                                        maxLines: 1,
+                                                        overflow: TextOverflow
+                                                            .ellipsis,
+                                                        style: TextStyle(
+                                                          color: badgeColor,
+                                                          fontSize: 11.5,
+                                                          fontWeight:
+                                                              FontWeight.bold,
+                                                        ),
+                                                      ),
+                                                    ),
+                                                  ),
+                                                ),
+                                                Expanded(
+                                                  flex: 3,
+                                                  child: Padding(
+                                                    padding:
+                                                        const EdgeInsets.only(
+                                                      right: 10,
+                                                    ),
+                                                    child: SelectableText(
+                                                      emailStr,
+                                                      maxLines: 1,
+                                                      style: const TextStyle(
+                                                        fontWeight:
+                                                            FontWeight.bold,
+                                                        fontSize: 12.5,
+                                                        color: Colors.white,
+                                                      ),
+                                                    ),
+                                                  ),
+                                                ),
+                                                Expanded(
+                                                  flex: 5,
+                                                  child: Padding(
+                                                    padding:
+                                                        const EdgeInsets.only(
+                                                      right: 10,
+                                                    ),
+                                                    child: SelectableText(
+                                                      detailStr,
+                                                      style: const TextStyle(
+                                                        fontSize: 12.5,
+                                                        color: Color(
+                                                          0xFFCBD5E1,
+                                                        ),
+                                                        height: 1.35,
+                                                      ),
+                                                    ),
+                                                  ),
+                                                ),
+                                                SizedBox(
+                                                  width: 148,
+                                                  child: Text(
+                                                    timeStr,
+                                                    textAlign: TextAlign.right,
+                                                    maxLines: 1,
+                                                    style: const TextStyle(
+                                                      fontFamily: 'Courier',
+                                                      fontSize: 11.5,
+                                                      color: _kGlassMutedText,
+                                                    ),
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                          );
+                                        },
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
                 ),
               ],
             ),
-            content: SizedBox(
-              width: 800,
-              height: 500,
-              child: Column(
-                children: [
-                  Row(
-                    children: [
-                      Expanded(
-                        child: TextField(
-                          controller: emailFilterController,
-                          decoration: InputDecoration(
-                            labelText: '搜尋條件',
-                            hintText: '請輸入使用者帳號',
-                            prefixIcon: const Icon(Icons.search, color: Colors.indigo),
-                            border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-                            focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: Colors.indigo, width: 2)),
-                            isDense: true,
-                          ),
-                          onSubmitted: (_) => loadData(), 
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      ElevatedButton(
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: Colors.indigo,
-                          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                          elevation: 0,
-                        ),
-                        onPressed: () => loadData(),
-                        child: const Text('搜尋', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 16),
-                  Expanded(
-                    child: isLoading 
-                      ? const Center(child: CircularProgressIndicator(color: Colors.indigo))
-                      : logs.isEmpty
-                        ? const Center(child: Text('查無任何操作紀錄', style: TextStyle(color: Colors.black54)))
-                        : Container(
-                            decoration: BoxDecoration(
-                              border: Border.all(color: Colors.grey.shade300),
-                              borderRadius: BorderRadius.circular(12),
-                            ),
-                            child: ClipRRect(
-                              borderRadius: BorderRadius.circular(12),
-                              child: ListView.separated(
-                                itemCount: logs.length,
-                                separatorBuilder: (context, index) => const Divider(height: 1, color: Colors.black12),
-                                itemBuilder: (context, index) {
-                                  final log = logs[index];
-                                  final DateTime time = DateTime.parse(log['created_at']).toLocal();
-                                  final String timeStr = "${time.year}/${time.month.toString().padLeft(2,'0')}/${time.day.toString().padLeft(2,'0')} ${time.hour.toString().padLeft(2,'0')}:${time.minute.toString().padLeft(2,'0')}";
-                                  
-                                  Color actionColor = Colors.grey;
-                                  if (log['action'].toString().contains('登入') || log['action'].toString().contains('登出')) actionColor = Colors.teal;
-                                  if (log['action'].toString().contains('設備') || log['action'].toString().contains('參數') || log['action'].toString().contains('電價')) actionColor = Colors.orange;
-                                  if (log['action'].toString().contains('權限')) actionColor = Colors.blueAccent;
-                                  if (log['action'].toString().contains('刪除') || log['action'].toString().contains('強制移轉')) actionColor = Colors.redAccent;
-
-                                  return ListTile(
-                                    tileColor: index.isEven ? Colors.white : Colors.grey.shade50,
-                                    leading: Container(
-                                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                                      decoration: BoxDecoration(
-                                        color: actionColor.withValues(alpha: 0.1),
-                                        borderRadius: BorderRadius.circular(8),
-                                        border: Border.all(color: actionColor.withValues(alpha: 0.5)),
-                                      ),
-                                      child: Text(log['action'], style: TextStyle(color: actionColor, fontSize: 12, fontWeight: FontWeight.bold)),
-                                    ),
-                                    title: Text(log['user_email'], style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
-                                    subtitle: Text(log['details'] ?? '', style: const TextStyle(color: Colors.black87, fontSize: 13)),
-                                    trailing: Text(timeStr, style: const TextStyle(color: Colors.black54, fontSize: 12)),
-                                  );
-                                },
-                              ),
-                            ),
-                          ),
-                  ),
-                ],
-              ),
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(dialogContext),
-                child: const Text('關閉', style: TextStyle(color: Colors.grey)),
-              ),
-            ],
           );
-        }
+        },
       ),
     );
   }
 
+  // ─────────────────────────────────────────────────────────
+  // 2. 管理員權限（深色毛玻璃版）
+  // ─────────────────────────────────────────────────────────
   void _showAdminPromotionDialog() {
+    if (!_isRoot) {
+      ScaffoldMessenger.of(context)
+        ..clearSnackBars()
+        ..showSnackBar(
+          const SnackBar(
+            content: Text('權限不足：此功能僅限系統管理員(root)使用'),
+            backgroundColor: Colors.redAccent,
+          ),
+        );
+      return;
+    }
+
     final TextEditingController emailController = TextEditingController();
+    final String currentLoginEmail =
+        (Supabase.instance.client.auth.currentUser?.email ?? '')
+            .trim()
+            .toLowerCase();
+    final String currentLoginUid =
+        Supabase.instance.client.auth.currentUser?.id ?? '';
+
     bool isProcessing = false;
     bool isLoadingList = true;
-    List<Map<String, dynamic>> adminList = [];
+    String roleFilter = 'all';
+    List<_DiagDeviceMap> adminList = [];
     bool isInitialized = false;
+
+    const Color accentBlue = Color(0xFF60A5FA);
 
     showDialog(
       context: context,
       barrierDismissible: false,
-      builder: (dialogContext) => StatefulBuilder(
-        builder: (context, setDialogState) {
-          
+      barrierColor: Colors.black.withValues(alpha: 0.55),
+      builder: (BuildContext dialogContext) => StatefulBuilder(
+        builder: (BuildContext context, StateSetter setDialogState) {
           Future<void> loadAdmins() async {
             setDialogState(() => isLoadingList = true);
             try {
-              final res = await Supabase.instance.client.rpc('get_admin_users');
-              if (dialogContext.mounted) {
+              final dynamic res =
+                  await Supabase.instance.client.rpc('get_admin_users');
+              if (dialogContext.mounted && res is List) {
                 setDialogState(() {
-                  adminList = List<Map<String, dynamic>>.from(res);
+                  adminList = res
+                      .map((dynamic e) => _DiagDeviceMap.from(e as Map))
+                      .toList();
                   isLoadingList = false;
                 });
               }
             } catch (e) {
               debugPrint('讀取管理員清單失敗: $e');
-              if (dialogContext.mounted) setDialogState(() => isLoadingList = false);
+              if (dialogContext.mounted) {
+                setDialogState(() => isLoadingList = false);
+              }
             }
           }
 
@@ -847,35 +1815,53 @@ class _WebAdminScreenState extends State<WebAdminScreen> {
             });
           }
 
-          Future<void> changeAdminRole(bool makeAdmin, {String? targetEmail}) async {
-            final email = targetEmail ?? emailController.text.trim();
+          Future<void> changeAdminRole(
+            bool makeAdmin, {
+            String? targetEmail,
+          }) async {
+            final String email = (targetEmail ?? emailController.text).trim();
             if (email.isEmpty) {
-              ScaffoldMessenger.of(context).clearSnackBars(); 
-              ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('請輸入欲設定的帳號信箱'), backgroundColor: Colors.orange));
+              ScaffoldMessenger.of(context)
+                ..clearSnackBars()
+                ..showSnackBar(
+                  const SnackBar(
+                    content: Text('請輸入欲新增的管理員信箱'),
+                    backgroundColor: Colors.orange,
+                  ),
+                );
+              return;
+            }
+
+            if (!makeAdmin && email.toLowerCase() == currentLoginEmail) {
+              ScaffoldMessenger.of(context)
+                ..clearSnackBars()
+                ..showSnackBar(
+                  const SnackBar(
+                    content: Text('安全限制：無法撤銷或降級自己的帳號權限'),
+                    backgroundColor: Colors.redAccent,
+                  ),
+                );
               return;
             }
 
             if (!makeAdmin) {
-              final confirm = await showDialog<bool>(
+              final bool? confirm = await _showFrostedConfirmDialog(
                 context: context,
-                builder: (context) => AlertDialog(
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-                  title: const Text('撤銷權限確認', style: TextStyle(fontWeight: FontWeight.bold)),
-                  content: Text('確定要將 $email 降級為一般使用者嗎？\n對方將立即失去全系統設備的檢視與操作權限。', style: const TextStyle(height: 1.5)),
-                  actions: [
-                    TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('取消', style: TextStyle(color: Colors.grey))),
-                    TextButton(onPressed: () => Navigator.pop(context, true), child: const Text('確定', style: TextStyle(color: Colors.red))),
-                  ],
-                )
+                icon: Icons.remove_moderator_rounded,
+                accentColor: Colors.redAccent,
+                title: '撤銷管理員權限',
+                content: '確定將「$email」降回一般使用者？\n對方將立即失去全站設備檢視與後台權限。',
+                confirmLabel: '確定撤銷',
               );
               if (confirm != true) return;
             }
 
             setDialogState(() => isProcessing = true);
-
             try {
-              final rpcName = makeAdmin ? 'promote_to_admin_by_email' : 'demote_from_admin_by_email';
-              final response = await Supabase.instance.client.rpc(
+              final String rpcName = makeAdmin
+                  ? 'promote_to_admin_by_email'
+                  : 'demote_from_admin_by_email';
+              final dynamic response = await Supabase.instance.client.rpc(
                 rpcName,
                 params: {'target_email': email},
               );
@@ -884,191 +1870,918 @@ class _WebAdminScreenState extends State<WebAdminScreen> {
 
               if (response['success'] == true) {
                 await logUserAction(
-                  '權限變動', 
-                  details: '將帳號 $email ${makeAdmin ? '升級為系統管理員' : '降級為一般使用者'}'
+                  '權限變動',
+                  details:
+                      '將帳號 $email ${makeAdmin ? '升級為系統管理員' : '降級為一般使用者'}',
                 );
-                
                 emailController.clear();
-                await loadAdmins(); 
-                
+                await loadAdmins();
+
                 if (!dialogContext.mounted || !context.mounted) return;
-                ScaffoldMessenger.of(context).clearSnackBars(); 
-                ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(response['message']), backgroundColor: Colors.teal));
+                ScaffoldMessenger.of(context)
+                  ..clearSnackBars()
+                  ..showSnackBar(
+                    SnackBar(
+                      content: Text(response['message'].toString()),
+                      backgroundColor: Colors.teal,
+                    ),
+                  );
               } else {
-                ScaffoldMessenger.of(context).clearSnackBars(); 
-                ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(response['message']), backgroundColor: Colors.redAccent));
+                ScaffoldMessenger.of(context)
+                  ..clearSnackBars()
+                  ..showSnackBar(
+                    SnackBar(
+                      content: Text(response['message'].toString()),
+                      backgroundColor: Colors.redAccent,
+                    ),
+                  );
               }
             } catch (e) {
               if (dialogContext.mounted && context.mounted) {
-                ScaffoldMessenger.of(context).clearSnackBars(); 
-                ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('發生錯誤: $e'), backgroundColor: Colors.redAccent));
+                ScaffoldMessenger.of(context)
+                  ..clearSnackBars()
+                  ..showSnackBar(
+                    SnackBar(
+                      content: Text('發生錯誤: $e'),
+                      backgroundColor: Colors.redAccent,
+                    ),
+                  );
               }
             } finally {
-              if (dialogContext.mounted) setDialogState(() => isProcessing = false);
+              if (dialogContext.mounted) {
+                setDialogState(() => isProcessing = false);
+              }
             }
           }
 
-          return AlertDialog(
-            backgroundColor: Colors.white,
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-            title: const Row(
+          Future<void> changeRootRole({
+            required String targetEmail,
+            required bool makeRoot,
+          }) async {
+            final String cleanEmail = targetEmail.trim();
+            if (cleanEmail.isEmpty) return;
+
+            if (!makeRoot && cleanEmail.toLowerCase() == currentLoginEmail) {
+              ScaffoldMessenger.of(context)
+                ..clearSnackBars()
+                ..showSnackBar(
+                  const SnackBar(
+                    content: Text('安全限制：無法將自己的帳號降級'),
+                    backgroundColor: Colors.redAccent,
+                  ),
+                );
+              return;
+            }
+
+            final bool? confirm = await _showFrostedConfirmDialog(
+              context: context,
+              icon: makeRoot
+                  ? Icons.shield_rounded
+                  : Icons.arrow_downward_rounded,
+              accentColor:
+                  makeRoot ? Colors.deepOrangeAccent : Colors.orange.shade700,
+              title: makeRoot ? '升級為 root 確認' : '降級為一般管理員確認',
+              content: makeRoot
+                  ? '確定將「$cleanEmail」升級為「系統管理員(root)」？\n升級後將擁有管理員指派與設備強制移轉等最高權限。'
+                  : '確定撤銷「$cleanEmail」的 root 身分並降為一般「系統管理員」？',
+              confirmLabel: makeRoot ? '確定升級' : '確定降級',
+            );
+
+            if (confirm != true) return;
+
+            setDialogState(() => isProcessing = true);
+            try {
+              final dynamic response = await Supabase.instance.client.rpc(
+                'change_root_role_by_email',
+                params: {
+                  'target_email': cleanEmail,
+                  'make_root': makeRoot,
+                },
+              );
+
+              if (!dialogContext.mounted || !context.mounted) return;
+
+              if (response['success'] == true) {
+                await logUserAction(
+                  '權限變動',
+                  details: makeRoot
+                      ? '將系統管理員 $cleanEmail 升級為「系統管理員(root)」'
+                      : '撤銷 $cleanEmail 的 root 權限，降級為「系統管理員」',
+                );
+                await loadAdmins();
+
+                if (!dialogContext.mounted || !context.mounted) return;
+                ScaffoldMessenger.of(context)
+                  ..clearSnackBars()
+                  ..showSnackBar(
+                    SnackBar(
+                      content: Text(response['message'].toString()),
+                      backgroundColor: Colors.teal,
+                    ),
+                  );
+              } else {
+                ScaffoldMessenger.of(context)
+                  ..clearSnackBars()
+                  ..showSnackBar(
+                    SnackBar(
+                      content: Text(response['message'].toString()),
+                      backgroundColor: Colors.redAccent,
+                    ),
+                  );
+              }
+            } catch (e) {
+              if (dialogContext.mounted && context.mounted) {
+                ScaffoldMessenger.of(context)
+                  ..clearSnackBars()
+                  ..showSnackBar(
+                    SnackBar(
+                      content: Text('權限變更失敗: $e'),
+                      backgroundColor: Colors.redAccent,
+                    ),
+                  );
+              }
+            } finally {
+              if (dialogContext.mounted) {
+                setDialogState(() => isProcessing = false);
+              }
+            }
+          }
+
+          Widget buildRoleChip({
+            required String keyVal,
+            required String label,
+            required int count,
+            required Color activeColor,
+          }) {
+            final bool selected = roleFilter == keyVal;
+            return ChoiceChip(
+              visualDensity: VisualDensity.compact,
+              label: Text(
+                '$label ($count)',
+                style: TextStyle(
+                  color: selected ? Colors.white : Colors.white70,
+                  fontWeight: FontWeight.bold,
+                  fontSize: 12,
+                ),
+              ),
+              selected: selected,
+              selectedColor: activeColor.withValues(alpha: 0.28),
+              backgroundColor: _kGlassSurfaceBg,
+              showCheckmark: false,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(8),
+                side: BorderSide(
+                  color: selected
+                      ? activeColor.withValues(alpha: 0.75)
+                      : Colors.white.withValues(alpha: 0.12),
+                ),
+              ),
+              onSelected: (_) => setDialogState(() => roleFilter = keyVal),
+            );
+          }
+
+          final int totalCount = adminList.length;
+          final int rootCount = adminList
+              .where((_DiagDeviceMap a) => a['role'] == '系統管理員(root)')
+              .length;
+          final int generalAdminCount = totalCount - rootCount;
+
+          final List<_DiagDeviceMap> filteredList = adminList.where(
+            (_DiagDeviceMap a) {
+              final bool isTargetRoot = a['role'] == '系統管理員(root)';
+              if (roleFilter == 'root') return isTargetRoot;
+              if (roleFilter == 'admin') return !isTargetRoot;
+              return true;
+            },
+          ).toList();
+
+          return _buildFrostedDarkDialog(
+            maxWidth: 780,
+            maxHeight: 540,
+            padding: const EdgeInsets.fromLTRB(22, 16, 22, 18),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Icon(Icons.admin_panel_settings_rounded, color: Colors.blueAccent, size: 28),
-                SizedBox(width: 8),
-                Text('管理員權限', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
-              ],
-            ),
-            content: SizedBox(
-              width: 550, 
-              height: 500, 
-              child: Column(
-                children: [
-                  Container(
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(color: Colors.blueAccent.withValues(alpha: 0.05), borderRadius: BorderRadius.circular(12)),
-                    child: const Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
+                Row(
+                  children: [
+                    const Icon(
+                      Icons.admin_panel_settings_rounded,
+                      color: accentBlue,
+                      size: 22,
+                    ),
+                    const SizedBox(width: 8),
+                    const Text(
+                      '管理員權限',
+                      style: TextStyle(
+                        fontWeight: FontWeight.bold,
+                        fontSize: 17,
+                        color: Colors.white,
+                      ),
+                    ),
+                    const Spacer(),
+                    ElevatedButton.icon(
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: const Color(0xFF2563EB),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 9,
+                        ),
+                        minimumSize: Size.zero,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        elevation: 0,
+                      ),
+                      onPressed: (isLoadingList || isProcessing)
+                          ? null
+                          : () => loadAdmins(),
+                      icon: isLoadingList
+                          ? const SizedBox(
+                              width: 13,
+                              height: 13,
+                              child: CircularProgressIndicator(
+                                color: Colors.white,
+                                strokeWidth: 2,
+                              ),
+                            )
+                          : const Icon(
+                              Icons.refresh_rounded,
+                              size: 15,
+                              color: Colors.white,
+                            ),
+                      label: const Text(
+                        '刷新',
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontSize: 12,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    IconButton(
+                      tooltip: '關閉',
+                      visualDensity: VisualDensity.compact,
+                      onPressed: isProcessing
+                          ? null
+                          : () => Navigator.pop(dialogContext),
+                      icon: const Icon(
+                        Icons.close_rounded,
+                        color: Colors.white54,
+                        size: 20,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    Wrap(
+                      spacing: 6,
                       children: [
-                        Icon(Icons.info_outline_rounded, color: Colors.blueAccent, size: 20),
-                        SizedBox(width: 8),
-                        Expanded(
-                          child: Text('升級權限，該帳號將獲得系統管理員權限；若撤銷權限，該帳號將恢復一般使用者權限。', style: TextStyle(fontSize: 12, color: Colors.blueAccent, height: 1.5)),
+                        buildRoleChip(
+                          keyVal: 'all',
+                          label: '全部',
+                          count: totalCount,
+                          activeColor: accentBlue,
+                        ),
+                        buildRoleChip(
+                          keyVal: 'root',
+                          label: 'root',
+                          count: rootCount,
+                          activeColor: const Color(0xFFF87171),
+                        ),
+                        buildRoleChip(
+                          keyVal: 'admin',
+                          label: '一般管理員',
+                          count: generalAdminCount,
+                          activeColor: const Color(0xFF2DD4BF),
                         ),
                       ],
                     ),
-                  ),
-                  const SizedBox(height: 20),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: TextField(
-                          controller: emailController,
-                          keyboardType: TextInputType.emailAddress,
-                          decoration: InputDecoration(
-                            labelText: '輸入欲設定的帳號 (電子郵件)',
-                            hintText: 'example@email.com',
-                            border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-                            focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: Colors.blueAccent, width: 2)),
-                            isDense: true,
+                    const Spacer(),
+                    SizedBox(
+                      width: 250,
+                      child: TextField(
+                        controller: emailController,
+                        keyboardType: TextInputType.emailAddress,
+                        onChanged: (_) => setDialogState(() {}),
+                        onSubmitted: (_) {
+                          if (!isProcessing) changeAdminRole(true);
+                        },
+                        style: const TextStyle(
+                          fontSize: 12.5,
+                          color: Colors.white,
+                        ),
+                        cursorColor: accentBlue,
+                        decoration: _frostedInputDecoration(
+                          hintText: '輸入信箱新增管理員...',
+                          accentColor: accentBlue,
+                          contentPadding: const EdgeInsets.symmetric(
+                            vertical: 9,
+                            horizontal: 10,
                           ),
+                          prefixIcon: const Icon(
+                            Icons.person_add_alt_1_rounded,
+                            color: accentBlue,
+                            size: 17,
+                          ),
+                          suffixIcon: emailController.text.isNotEmpty
+                              ? IconButton(
+                                  icon: const Icon(
+                                    Icons.clear_rounded,
+                                    size: 15,
+                                    color: Colors.white54,
+                                  ),
+                                  onPressed: () {
+                                    emailController.clear();
+                                    setDialogState(() {});
+                                  },
+                                )
+                              : null,
                         ),
                       ),
-                      const SizedBox(width: 12),
-                      ElevatedButton.icon(
+                    ),
+                    const SizedBox(width: 8),
+                    SizedBox(
+                      height: 34,
+                      child: ElevatedButton(
                         style: ElevatedButton.styleFrom(
-                          backgroundColor: Colors.blueAccent,
-                          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                          backgroundColor: const Color(0xFF2563EB),
+                          padding: const EdgeInsets.symmetric(horizontal: 14),
+                          minimumSize: Size.zero,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(8),
+                          ),
                           elevation: 0,
                         ),
-                        onPressed: isProcessing ? null : () => changeAdminRole(true),
-                        icon: isProcessing 
-                          ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2))
-                          : const Icon(Icons.add_moderator_rounded, size: 16, color: Colors.white),
-                        label: const Text('升級權限', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13)),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 16),
-                  const Divider(height: 1, color: Colors.black12),
-                  const SizedBox(height: 16),
-                  const Align(
-                    alignment: Alignment.centerLeft,
-                    child: Text('系統管理員列表', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15, color: Colors.black87)),
-                  ),
-                  const SizedBox(height: 12),
-                  Expanded(
-                    child: isLoadingList 
-                      ? const Center(child: CircularProgressIndicator(color: Colors.blueAccent))
-                      : adminList.isEmpty
-                        ? const Center(child: Text('目前無其他系統管理員', style: TextStyle(color: Colors.black38)))
-                        : Container(
-                            decoration: BoxDecoration(
-                              border: Border.all(color: Colors.grey.shade300),
-                              borderRadius: BorderRadius.circular(12),
-                            ),
-                            child: ClipRRect(
-                              borderRadius: BorderRadius.circular(12),
-                              child: ListView.separated(
-                                padding: EdgeInsets.zero,
-                                itemCount: adminList.length,
-                                separatorBuilder: (context, index) => const Divider(height: 1, color: Colors.black12),
-                                itemBuilder: (context, index) {
-                                  final admin = adminList[index];
-                                  return ListTile(
-                                    tileColor: index.isEven ? Colors.white : Colors.grey.shade50,
-                                    contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-                                    leading: CircleAvatar(
-                                      backgroundColor: Colors.blueAccent.withValues(alpha: 0.1),
-                                      child: const Icon(Icons.admin_panel_settings_rounded, color: Colors.blueAccent, size: 20),
-                                    ),
-                                    title: Text(admin['email'] ?? '', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
-                                    subtitle: Padding(
-                                      padding: const EdgeInsets.only(top: 4.0),
-                                      child: Text(admin['role'] ?? '系統管理員', style: const TextStyle(fontSize: 12, color: Colors.black54)),
-                                    ),
-                                    trailing: TextButton.icon(
-                                      icon: const Icon(Icons.remove_moderator_rounded, size: 16),
-                                      label: const Text('撤銷權限', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12)),
-                                      style: TextButton.styleFrom(
-                                        foregroundColor: Colors.redAccent,
-                                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                                        backgroundColor: Colors.redAccent.withValues(alpha: 0.1),
-                                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                                      ),
-                                      onPressed: isProcessing ? null : () => changeAdminRole(false, targetEmail: admin['email']),
-                                    ),
-                                  );
-                                }
+                        onPressed:
+                            isProcessing ? null : () => changeAdminRole(true),
+                        child: isProcessing
+                            ? const SizedBox(
+                                width: 13,
+                                height: 13,
+                                child: CircularProgressIndicator(
+                                  color: Colors.white,
+                                  strokeWidth: 2,
+                                ),
                               )
+                            : const Text(
+                                '新增',
+                                style: TextStyle(
+                                  color: Colors.white,
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: 12,
+                                ),
+                              ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                Expanded(
+                  child: isLoadingList
+                      ? const Center(
+                          child: CircularProgressIndicator(color: accentBlue),
+                        )
+                      : filteredList.isEmpty
+                          ? const Center(
+                              child: Text(
+                                '無符合條件的管理員帳號',
+                                style: TextStyle(
+                                  color: Colors.white38,
+                                  fontSize: 13.5,
+                                ),
+                              ),
                             )
-                          )
-                  )
-                ],
-              ),
+                          : Container(
+                              decoration: BoxDecoration(
+                                border: Border.all(
+                                  color: Colors.white.withValues(alpha: 0.10),
+                                ),
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              child: ClipRRect(
+                                borderRadius: BorderRadius.circular(10),
+                                child: Column(
+                                  children: [
+                                    Container(
+                                      color: _kGlassTableHeaderBg,
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 14,
+                                        vertical: 10,
+                                      ),
+                                      child: const Row(
+                                        children: [
+                                          SizedBox(
+                                            width: 136,
+                                            child: Text(
+                                              '權限角色',
+                                              maxLines: 1,
+                                              style: TextStyle(
+                                                fontWeight: FontWeight.bold,
+                                                fontSize: 12,
+                                                color: _kGlassMutedText,
+                                              ),
+                                            ),
+                                          ),
+                                          Expanded(
+                                            child: Text(
+                                              '帳號信箱 / 暱稱',
+                                              maxLines: 1,
+                                              style: TextStyle(
+                                                fontWeight: FontWeight.bold,
+                                                fontSize: 12,
+                                                color: _kGlassMutedText,
+                                              ),
+                                            ),
+                                          ),
+                                          SizedBox(
+                                            width: 164,
+                                            child: Text(
+                                              '操作',
+                                              maxLines: 1,
+                                              textAlign: TextAlign.right,
+                                              style: TextStyle(
+                                                fontWeight: FontWeight.bold,
+                                                fontSize: 12,
+                                                color: _kGlassMutedText,
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                    Divider(
+                                      height: 1,
+                                      color:
+                                          Colors.white.withValues(alpha: 0.08),
+                                    ),
+                                    Expanded(
+                                      child: ListView.separated(
+                                        itemCount: filteredList.length,
+                                        separatorBuilder: (_, _) => Divider(
+                                          height: 1,
+                                          color: Colors.white
+                                              .withValues(alpha: 0.06),
+                                        ),
+                                        itemBuilder: (
+                                          BuildContext context,
+                                          int index,
+                                        ) {
+                                          final _DiagDeviceMap admin =
+                                              filteredList[index];
+                                          final String email =
+                                              (admin['email'] ?? '').toString();
+                                          final String nickname =
+                                              (admin['nickname'] ?? '')
+                                                  .toString()
+                                                  .trim();
+                                          final String uid =
+                                              (admin['id'] ?? '').toString();
+                                          final String role =
+                                              (admin['role'] ?? '系統管理員')
+                                                  .toString();
+                                          final bool isTargetRoot =
+                                              role == '系統管理員(root)';
+                                          final bool isSelf =
+                                              (email.toLowerCase() ==
+                                                      currentLoginEmail &&
+                                                  currentLoginEmail
+                                                      .isNotEmpty) ||
+                                              (uid == currentLoginUid &&
+                                                  currentLoginUid.isNotEmpty);
+
+                                          final Color badgeColor = isTargetRoot
+                                              ? const Color(0xFFF87171)
+                                              : const Color(0xFF2DD4BF);
+
+                                          return Container(
+                                            color: index.isEven
+                                                ? _kGlassRowEvenBg
+                                                : _kGlassRowOddBg,
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 14,
+                                              vertical: 10,
+                                            ),
+                                            child: Row(
+                                              children: [
+                                                SizedBox(
+                                                  width: 136,
+                                                  child: Align(
+                                                    alignment:
+                                                        Alignment.centerLeft,
+                                                    child: Container(
+                                                      padding: const EdgeInsets
+                                                          .symmetric(
+                                                        horizontal: 8,
+                                                        vertical: 3.5,
+                                                      ),
+                                                      decoration: BoxDecoration(
+                                                        color: badgeColor
+                                                            .withValues(
+                                                              alpha: 0.14,
+                                                            ),
+                                                        borderRadius:
+                                                            BorderRadius
+                                                                .circular(6),
+                                                        border: Border.all(
+                                                          color: badgeColor
+                                                              .withValues(
+                                                                alpha: 0.42,
+                                                              ),
+                                                        ),
+                                                      ),
+                                                      child: Row(
+                                                        mainAxisSize:
+                                                            MainAxisSize.min,
+                                                        children: [
+                                                          Icon(
+                                                            isTargetRoot
+                                                                ? Icons
+                                                                    .shield_rounded
+                                                                : Icons
+                                                                    .verified_user_outlined,
+                                                            size: 13,
+                                                            color: badgeColor,
+                                                          ),
+                                                          const SizedBox(
+                                                            width: 4,
+                                                          ),
+                                                          Text(
+                                                            isTargetRoot
+                                                                ? '系統管理員(root)'
+                                                                : '系統管理員',
+                                                            style: TextStyle(
+                                                              fontSize: 11.5,
+                                                              fontWeight:
+                                                                  FontWeight
+                                                                      .bold,
+                                                              color: badgeColor,
+                                                            ),
+                                                          ),
+                                                        ],
+                                                      ),
+                                                    ),
+                                                  ),
+                                                ),
+                                                Expanded(
+                                                  child: Padding(
+                                                    padding:
+                                                        const EdgeInsets.only(
+                                                      right: 10,
+                                                    ),
+                                                    child: Column(
+                                                      crossAxisAlignment:
+                                                          CrossAxisAlignment
+                                                              .start,
+                                                      children: [
+                                                        Row(
+                                                          children: [
+                                                            Flexible(
+                                                              child:
+                                                                  SelectableText(
+                                                                email,
+                                                                maxLines: 1,
+                                                                style:
+                                                                    const TextStyle(
+                                                                  fontWeight:
+                                                                      FontWeight
+                                                                          .bold,
+                                                                  fontSize: 13,
+                                                                  color: Colors
+                                                                      .white,
+                                                                ),
+                                                              ),
+                                                            ),
+                                                            if (isSelf) ...[
+                                                              const SizedBox(
+                                                                width: 6,
+                                                              ),
+                                                              const Text(
+                                                                '(本人)',
+                                                                style:
+                                                                    TextStyle(
+                                                                  fontSize:
+                                                                      11.5,
+                                                                  fontWeight:
+                                                                      FontWeight
+                                                                          .w600,
+                                                                  color: Colors
+                                                                      .white54,
+                                                                ),
+                                                              ),
+                                                            ],
+                                                          ],
+                                                        ),
+                                                        if (nickname
+                                                            .isNotEmpty) ...[
+                                                          const SizedBox(
+                                                            height: 2,
+                                                          ),
+                                                          Text(
+                                                            nickname,
+                                                            maxLines: 1,
+                                                            overflow:
+                                                                TextOverflow
+                                                                    .ellipsis,
+                                                            style:
+                                                                const TextStyle(
+                                                              fontSize: 11.5,
+                                                              color:
+                                                                  _kGlassMutedText,
+                                                            ),
+                                                          ),
+                                                        ],
+                                                      ],
+                                                    ),
+                                                  ),
+                                                ),
+                                                SizedBox(
+                                                  width: 164,
+                                                  child: Align(
+                                                    alignment:
+                                                        Alignment.centerRight,
+                                                    child: isSelf
+                                                        ? const Padding(
+                                                            padding:
+                                                                EdgeInsets.only(
+                                                              right: 12,
+                                                            ),
+                                                            child: Text(
+                                                              '--',
+                                                              style: TextStyle(
+                                                                color: Colors
+                                                                    .white24,
+                                                              ),
+                                                            ),
+                                                          )
+                                                        : isTargetRoot
+                                                            ? OutlinedButton(
+                                                                style: OutlinedButton
+                                                                    .styleFrom(
+                                                                  foregroundColor:
+                                                                      const Color(
+                                                                    0xFFFBBF24,
+                                                                  ),
+                                                                  side:
+                                                                      BorderSide(
+                                                                    color: const Color(
+                                                                      0xFFFBBF24,
+                                                                    ).withValues(
+                                                                      alpha:
+                                                                          0.45,
+                                                                    ),
+                                                                  ),
+                                                                  backgroundColor:
+                                                                      const Color(
+                                                                    0xFFFBBF24,
+                                                                  ).withValues(
+                                                                    alpha: 0.08,
+                                                                  ),
+                                                                  padding:
+                                                                      const EdgeInsets
+                                                                          .symmetric(
+                                                                    horizontal:
+                                                                        10,
+                                                                    vertical: 5,
+                                                                  ),
+                                                                  minimumSize:
+                                                                      Size.zero,
+                                                                  tapTargetSize:
+                                                                      MaterialTapTargetSize
+                                                                          .shrinkWrap,
+                                                                  shape:
+                                                                      RoundedRectangleBorder(
+                                                                    borderRadius:
+                                                                        BorderRadius
+                                                                            .circular(
+                                                                      6,
+                                                                    ),
+                                                                  ),
+                                                                ),
+                                                                onPressed: isProcessing
+                                                                    ? null
+                                                                    : () => changeRootRole(
+                                                                          targetEmail:
+                                                                              email,
+                                                                          makeRoot:
+                                                                              false,
+                                                                        ),
+                                                                child:
+                                                                    const Text(
+                                                                  '降為管理員',
+                                                                  style:
+                                                                      TextStyle(
+                                                                    fontSize:
+                                                                        11.5,
+                                                                    fontWeight:
+                                                                        FontWeight
+                                                                            .bold,
+                                                                  ),
+                                                                ),
+                                                              )
+                                                            : Row(
+                                                                mainAxisSize:
+                                                                    MainAxisSize
+                                                                        .min,
+                                                                children: [
+                                                                  OutlinedButton(
+                                                                    style: OutlinedButton
+                                                                        .styleFrom(
+                                                                      foregroundColor:
+                                                                          const Color(
+                                                                        0xFFFB923C,
+                                                                      ),
+                                                                      side:
+                                                                          BorderSide(
+                                                                        color: const Color(
+                                                                          0xFFFB923C,
+                                                                        ).withValues(
+                                                                          alpha:
+                                                                              0.50,
+                                                                        ),
+                                                                      ),
+                                                                      backgroundColor:
+                                                                          const Color(
+                                                                        0xFFFB923C,
+                                                                      ).withValues(
+                                                                        alpha:
+                                                                            0.08,
+                                                                      ),
+                                                                      padding: const EdgeInsets
+                                                                          .symmetric(
+                                                                        horizontal:
+                                                                            10,
+                                                                        vertical:
+                                                                            5,
+                                                                      ),
+                                                                      minimumSize:
+                                                                          Size
+                                                                              .zero,
+                                                                      tapTargetSize:
+                                                                          MaterialTapTargetSize
+                                                                              .shrinkWrap,
+                                                                      shape:
+                                                                          RoundedRectangleBorder(
+                                                                        borderRadius:
+                                                                            BorderRadius.circular(
+                                                                          6,
+                                                                        ),
+                                                                      ),
+                                                                    ),
+                                                                    onPressed: isProcessing
+                                                                        ? null
+                                                                        : () => changeRootRole(
+                                                                              targetEmail:
+                                                                                  email,
+                                                                              makeRoot:
+                                                                                  true,
+                                                                            ),
+                                                                    child:
+                                                                        const Text(
+                                                                      '升為 root',
+                                                                      style:
+                                                                          TextStyle(
+                                                                        fontSize:
+                                                                            11.5,
+                                                                        fontWeight:
+                                                                            FontWeight.bold,
+                                                                      ),
+                                                                    ),
+                                                                  ),
+                                                                  const SizedBox(
+                                                                    width: 6,
+                                                                  ),
+                                                                  OutlinedButton(
+                                                                    style: OutlinedButton
+                                                                        .styleFrom(
+                                                                      foregroundColor:
+                                                                          const Color(
+                                                                        0xFFF87171,
+                                                                      ),
+                                                                      side:
+                                                                          BorderSide(
+                                                                        color: const Color(
+                                                                          0xFFF87171,
+                                                                        ).withValues(
+                                                                          alpha:
+                                                                              0.50,
+                                                                        ),
+                                                                      ),
+                                                                      backgroundColor:
+                                                                          const Color(
+                                                                        0xFFF87171,
+                                                                      ).withValues(
+                                                                        alpha:
+                                                                            0.08,
+                                                                      ),
+                                                                      padding: const EdgeInsets
+                                                                          .symmetric(
+                                                                        horizontal:
+                                                                            10,
+                                                                        vertical:
+                                                                            5,
+                                                                      ),
+                                                                      minimumSize:
+                                                                          Size
+                                                                              .zero,
+                                                                      tapTargetSize:
+                                                                          MaterialTapTargetSize
+                                                                              .shrinkWrap,
+                                                                      shape:
+                                                                          RoundedRectangleBorder(
+                                                                        borderRadius:
+                                                                            BorderRadius.circular(
+                                                                          6,
+                                                                        ),
+                                                                      ),
+                                                                    ),
+                                                                    onPressed: isProcessing
+                                                                        ? null
+                                                                        : () => changeAdminRole(
+                                                                              false,
+                                                                              targetEmail:
+                                                                                  email,
+                                                                            ),
+                                                                    child:
+                                                                        const Text(
+                                                                      '撤銷',
+                                                                      style:
+                                                                          TextStyle(
+                                                                        fontSize:
+                                                                            11.5,
+                                                                        fontWeight:
+                                                                            FontWeight.bold,
+                                                                      ),
+                                                                    ),
+                                                                  ),
+                                                                ],
+                                                              ),
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                          );
+                                        },
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                ),
+              ],
             ),
-            actions: [
-              TextButton(
-                onPressed: isProcessing ? null : () => Navigator.pop(dialogContext),
-                child: const Text('關閉', style: TextStyle(color: Colors.grey)),
-              ),
-            ],
           );
-        }
+        },
       ),
     );
   }
 
+  // ─────────────────────────────────────────────────────────
+  // 3. 全域公告（深色毛玻璃版）
+  // ─────────────────────────────────────────────────────────
   void _showGlobalPushDialog() {
     final TextEditingController titleController = TextEditingController();
     final TextEditingController bodyController = TextEditingController();
+    final TextEditingController searchController = TextEditingController();
+
     bool isSending = false;
     bool isLoadingList = true;
-    List<Map<String, dynamic>> broadcasts = [];
+    String? deletingId;
+    List<_DiagDeviceMap> broadcasts = [];
     bool isInitialized = false;
+
+    const Color accentAmber = Color(0xFFFBBF24);
+    final Color primaryOrangeBtn = Colors.orange.shade800;
 
     showDialog(
       context: context,
       barrierDismissible: false,
-      builder: (dialogContext) => StatefulBuilder(
-        builder: (context, setDialogState) {
-
+      barrierColor: Colors.black.withValues(alpha: 0.55),
+      builder: (BuildContext dialogContext) => StatefulBuilder(
+        builder: (BuildContext context, StateSetter setDialogState) {
           Future<void> loadBroadcasts() async {
             setDialogState(() => isLoadingList = true);
             try {
-              final data = await Supabase.instance.client
+              final dynamic data = await Supabase.instance.client
                   .from('system_broadcasts')
                   .select()
                   .order('created_at', ascending: false);
-              if (dialogContext.mounted) {
+              if (dialogContext.mounted && data is List) {
                 setDialogState(() {
-                  broadcasts = List<Map<String, dynamic>>.from(data);
+                  broadcasts = data
+                      .map((dynamic e) => _DiagDeviceMap.from(e as Map))
+                      .toList();
                   isLoadingList = false;
                 });
               }
             } catch (e) {
               debugPrint('讀取公告失敗: $e');
-              if (dialogContext.mounted) setDialogState(() => isLoadingList = false);
+              if (dialogContext.mounted) {
+                setDialogState(() => isLoadingList = false);
+              }
             }
           }
 
@@ -1079,966 +2792,2297 @@ class _WebAdminScreenState extends State<WebAdminScreen> {
             });
           }
 
-          Future<void> deleteBroadcast(String id) async {
-            final confirm = await showDialog<bool>(
-              context: context,
-              builder: (context) => AlertDialog(
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-                title: const Row(
-                  children: [
-                    Icon(Icons.warning_amber_rounded, color: Colors.redAccent),
-                    SizedBox(width: 8),
-                    Text('刪除公告確認', style: TextStyle(fontWeight: FontWeight.bold)),
-                  ],
-                ),
-                content: const Text('確定要刪除這筆公告嗎？\n刪除後，所有使用者端將不再顯示此筆公告。', style: TextStyle(height: 1.5)),
-                actions: [
-                  TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('取消', style: TextStyle(color: Colors.grey))),
-                  ElevatedButton(
-                    style: ElevatedButton.styleFrom(backgroundColor: Colors.redAccent, elevation: 0),
-                    onPressed: () => Navigator.pop(context, true), 
-                    child: const Text('確定', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold))
-                  ),
-                ]
-              )
-            );
+          Future<void> publishBroadcast() async {
+            final String title = titleController.text.trim();
+            final String message = bodyController.text.trim();
 
-            if (confirm == true) {
-              setDialogState(() => isLoadingList = true);
-              try {
-                await Supabase.instance.client.from('system_broadcasts').delete().eq('id', id);
-                await loadBroadcasts(); 
-                if (context.mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('✅ 公告已成功刪除'), backgroundColor: Colors.teal));
-                }
-              } catch (e) {
-                debugPrint('刪除公告失敗: $e');
-                setDialogState(() => isLoadingList = false);
-                if (context.mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('刪除失敗: $e'), backgroundColor: Colors.redAccent));
-                }
+            if (title.isEmpty || message.isEmpty) {
+              ScaffoldMessenger.of(context)
+                ..clearSnackBars()
+                ..showSnackBar(
+                  const SnackBar(
+                    content: Text('公告標題與內容均不得為空'),
+                    backgroundColor: Colors.orange,
+                  ),
+                );
+              return;
+            }
+
+            setDialogState(() => isSending = true);
+            try {
+              await Supabase.instance.client.from('system_broadcasts').insert({
+                'title': title,
+                'message': message,
+              });
+
+              await Supabase.instance.client.functions.invoke(
+                'broadcast-notification',
+                body: {'title': title, 'body': message},
+              );
+
+              await logUserAction('發送全域公告', details: '標題: $title');
+
+              titleController.clear();
+              bodyController.clear();
+              await loadBroadcasts();
+
+              if (context.mounted) {
+                ScaffoldMessenger.of(context)
+                  ..clearSnackBars()
+                  ..showSnackBar(
+                    const SnackBar(
+                      content: Text('✅ 系統公告已發佈並推播通知全站用戶'),
+                      backgroundColor: Colors.teal,
+                    ),
+                  );
+              }
+            } catch (e) {
+              if (context.mounted) {
+                ScaffoldMessenger.of(context)
+                  ..clearSnackBars()
+                  ..showSnackBar(
+                    SnackBar(
+                      content: Text('公告發送失敗: $e'),
+                      backgroundColor: Colors.redAccent,
+                    ),
+                  );
+              }
+            } finally {
+              if (dialogContext.mounted) {
+                setDialogState(() => isSending = false);
               }
             }
           }
 
-          return AlertDialog(
-            backgroundColor: Colors.white,
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-            title: const Row(
-              children: [
-                Icon(Icons.campaign_rounded, color: Colors.orange, size: 28),
-                SizedBox(width: 8),
-                Text('全域公告', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
-              ],
-            ),
-            content: SizedBox(
-              width: 550,  
-              height: 600, 
-              child: Column(
-                children: [
-                  TextField(
-                    controller: titleController,
-                    decoration: InputDecoration(
-                      labelText: '公告標題',
-                      hintText: '請輸入公告標題',
-                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-                      focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: Colors.orange, width: 2)),
-                      isDense: true,
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  TextField(
-                    controller: bodyController,
-                    maxLines: 4,
-                    decoration: InputDecoration(
-                      labelText: '公告內容',
-                      hintText: '請輸入欲發佈的內容',
-                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-                      focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: Colors.orange, width: 2)),
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  Align(
-                    alignment: Alignment.centerRight,
-                    child: ElevatedButton.icon(
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: Colors.orange,
-                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                        elevation: 0,
-                      ),
-                      onPressed: isSending ? null : () async {
-                        final String title = titleController.text.trim();
-                        final String message = bodyController.text.trim();
-
-                        if (title.isEmpty || message.isEmpty) {
-                          ScaffoldMessenger.of(context).clearSnackBars();
-                          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('標題與內容不能為空'), backgroundColor: Colors.redAccent));
-                          return;
-                        }
-
-                        setDialogState(() => isSending = true);
-
-                        try {
-                          await Supabase.instance.client.from('system_broadcasts').insert({
-                            'title': title,
-                            'message': message,
-                          });
-
-                          await Supabase.instance.client.functions.invoke(
-                            'broadcast-notification', 
-                            body: { 'title': title, 'body': message }
-                          );
-                          
-                          await logUserAction('發送全域公告', details: '標題: $title');
-                          
-                          titleController.clear();
-                          bodyController.clear();
-                          await loadBroadcasts();
-
-                          if (context.mounted) {
-                            ScaffoldMessenger.of(context).clearSnackBars();
-                            ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('系統公告已成功發佈'), backgroundColor: Colors.teal));
-                          }
-                        } catch (e) {
-                          if (context.mounted) {
-                            ScaffoldMessenger.of(context).clearSnackBars();
-                            ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('公告發送失敗: $e'), backgroundColor: Colors.redAccent));
-                          }
-                        } finally {
-                          if (dialogContext.mounted) setDialogState(() => isSending = false);
-                        }
-                      },
-                      icon: isSending 
-                        ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2))
-                        : const Icon(Icons.send_rounded, size: 16, color: Colors.white),
-                      label: const Text('發送', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13)),
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-                  const Divider(height: 1, color: Colors.black12),
-                  const SizedBox(height: 16),
-                  
-                  const Align(
-                    alignment: Alignment.centerLeft,
-                    child: Text('歷史公告列表', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15, color: Colors.black87)),
-                  ),
-                  const SizedBox(height: 12),
-                  Expanded(
-                    child: isLoadingList 
-                      ? const Center(child: CircularProgressIndicator(color: Colors.orange))
-                      : broadcasts.isEmpty
-                        ? const Center(child: Text('目前無任何公告紀錄', style: TextStyle(color: Colors.black38)))
-                        : Container(
-                            decoration: BoxDecoration(
-                              border: Border.all(color: Colors.grey.shade300),
-                              borderRadius: BorderRadius.circular(12),
-                            ),
-                            child: ClipRRect(
-                              borderRadius: BorderRadius.circular(12),
-                              child: ListView.separated(
-                                padding: EdgeInsets.zero,
-                                itemCount: broadcasts.length,
-                                separatorBuilder: (context, index) => const Divider(height: 1, color: Colors.black12),
-                                itemBuilder: (context, index) {
-                                  final b = broadcasts[index];
-                                  final time = DateTime.parse(b['created_at'].toString()).toLocal();
-                                  final timeStr = "${time.year}/${time.month.toString().padLeft(2,'0')}/${time.day.toString().padLeft(2,'0')} ${time.hour.toString().padLeft(2,'0')}:${time.minute.toString().padLeft(2,'0')}";
-                                  
-                                  return ListTile(
-                                    onTap: () {
-                                      titleController.text = b['title'] ?? '';
-                                      bodyController.text = b['message'] ?? '';
-                                    },
-                                    tileColor: index.isEven ? Colors.white : Colors.grey.shade50,
-                                    contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-                                    title: Text(b['title'] ?? '', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
-                                    subtitle: Padding(
-                                      padding: const EdgeInsets.only(top: 4.0),
-                                      child: Text(b['message'] ?? '', maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 13, color: Colors.black54)),
-                                    ),
-                                    trailing: Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        Text(timeStr, style: const TextStyle(fontSize: 11, color: Colors.black45)),
-                                        const SizedBox(width: 8),
-                                        IconButton(
-                                          icon: const Icon(Icons.delete_outline_rounded, color: Colors.redAccent, size: 20),
-                                          onPressed: () => deleteBroadcast(b['id'].toString()),
-                                          tooltip: '刪除此公告',
-                                        )
-                                      ]
-                                    )
-                                  );
-                                }
-                              )
-                            )
-                          )
-                  )
-                ],
-              ),
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(dialogContext),
-                child: const Text('關閉', style: TextStyle(color: Colors.grey)),
-              ),
-            ],
-          );
-        }
-      ),
-    );
-  }
-
-  void _showForceTransferDialog() {
-    TextEditingController? snController;
-    final TextEditingController emailController = TextEditingController();
-    bool isProcessing = false;
-
-    showDialog(
-      context: context,
-      barrierDismissible: false,
-      builder: (dialogContext) => StatefulBuilder(
-        builder: (context, setDialogState) {
-          return AlertDialog(
-            backgroundColor: Colors.white,
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-            title: const Row(
-              children: [
-                Icon(Icons.warning_rounded, color: Colors.redAccent, size: 28),
-                SizedBox(width: 8),
-                Text('設備所有權強制移轉', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18, color: Colors.redAccent)),
-              ],
-            ),
-            content: SizedBox(
-              width: 450,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text(
-                    '警告：此操作將無條件立即轉移指定設備之所有權至新帳號，並強制清除該設備的所有歷史分享紀錄。請謹慎操作！', 
-                    style: TextStyle(fontSize: 13, color: Colors.redAccent, height: 1.5, fontWeight: FontWeight.bold)
-                  ),
-                  const SizedBox(height: 20),
-                  
-                  Autocomplete<String>(
-                    optionsBuilder: (TextEditingValue textEditingValue) async {
-                      if (textEditingValue.text.isEmpty) return const Iterable<String>.empty();
-                      try {
-                        final res = await Supabase.instance.client
-                            .from('devices')
-                            .select('sn')
-                            .ilike('sn', '%${textEditingValue.text}%')
-                            .limit(10);
-                        return (res as List).map((e) => e['sn'].toString());
-                      } catch (e) {
-                        return const Iterable<String>.empty();
-                      }
-                    },
-                    fieldViewBuilder: (context, controller, focusNode, onFieldSubmitted) {
-                      snController = controller; 
-                      return TextField(
-                        controller: controller,
-                        focusNode: focusNode,
-                        decoration: InputDecoration(
-                          labelText: '逆變器序號 (SN)',
-                          hintText: '請輸入逆變器序號',
-                          border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-                          focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: Colors.redAccent, width: 2)),
-                        ),
-                      );
-                    },
-                    optionsViewBuilder: (context, onSelected, options) {
-                      return Align(
-                        alignment: Alignment.topLeft,
-                        child: Material(
-                          elevation: 4,
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                          child: ConstrainedBox(
-                            constraints: const BoxConstraints(maxHeight: 200, maxWidth: 418), 
-                            child: ListView.builder(
-                              padding: EdgeInsets.zero,
-                              shrinkWrap: true,
-                              itemCount: options.length,
-                              itemBuilder: (BuildContext context, int index) {
-                                final String option = options.elementAt(index);
-                                return InkWell(
-                                  onTap: () => onSelected(option),
-                                  child: Padding(
-                                    padding: const EdgeInsets.all(16.0),
-                                    child: Text(option, style: const TextStyle(fontWeight: FontWeight.bold)),
-                                  ),
-                                );
-                              },
-                            ),
-                          ),
-                        ),
-                      );
-                    },
-                  ),
-                  const SizedBox(height: 16),
-                  
-                  TextField(
-                    controller: emailController,
-                    keyboardType: TextInputType.emailAddress,
-                    decoration: InputDecoration(
-                      labelText: '接收者帳號 (電子郵件)',
-                      hintText: '請輸入接收者的註冊信箱',
-                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-                      focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: Colors.redAccent, width: 2)),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            actions: [
-              TextButton(
-                onPressed: isProcessing ? null : () => Navigator.pop(dialogContext),
-                child: const Text('取消', style: TextStyle(color: Colors.grey)),
-              ),
-              ElevatedButton(
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: Colors.redAccent,
-                  padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                  elevation: 0,
-                ),
-                onPressed: isProcessing ? null : () async {
-                  final targetSn = snController?.text.trim() ?? '';
-                  final targetEmail = emailController.text.trim();
-                  
-                  if (targetSn.isEmpty || targetEmail.isEmpty) {
-                    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('序號與接收者帳號均不得為空'), backgroundColor: Colors.orange));
-                    return;
-                  }
-
-                  setDialogState(() => isProcessing = true);
-
-                  try {
-                    final deviceData = await Supabase.instance.client
-                        .from('devices')
-                        .select('id')
-                        .eq('sn', targetSn)
-                        .maybeSingle();
-
-                    if (!dialogContext.mounted || !context.mounted) return; 
-
-                    if (deviceData == null) {
-                       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('查無此設備序號，請重新確認'), backgroundColor: Colors.redAccent));
-                       setDialogState(() => isProcessing = false);
-                       return;
-                    }
-
-                    final int deviceId = deviceData['id'];
-
-                    final response = await Supabase.instance.client.rpc(
-                      'force_transfer_device_ownership',
-                      params: {
-                        'p_device_id': deviceId, 
-                        'p_target_email': targetEmail
-                      },
-                    );
-
-                    if (!dialogContext.mounted || !context.mounted) return; 
-
-                    if (response['success'] == true) {
-                      await logUserAction(
-                        '強制移轉設備', 
-                        details: '將設備 (SN: $targetSn) 強制移轉給 $targetEmail'
-                      );
-                      if (!dialogContext.mounted || !context.mounted) return;
-                      Navigator.pop(dialogContext);
-                      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(response['message'] ?? '設備移轉成功！'), backgroundColor: Colors.teal));
-                    } else {
-                      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(response['message'] ?? '設備移轉失敗'), backgroundColor: Colors.redAccent));
-                      setDialogState(() => isProcessing = false);
-                    }
-                  } catch (e) {
-                    if (dialogContext.mounted && context.mounted) {
-                      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('發生錯誤: $e'), backgroundColor: Colors.redAccent));
-                      setDialogState(() => isProcessing = false);
-                    }
-                  }
-                },
-                child: isProcessing 
-                  ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2))
-                  : const Text('強制移轉', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
-              )
-            ],
-          );
-        }
-      ),
-    );
-  }
-
-// 🎯 自訂網頁版「逾時未操作時間 / 靜態展示模式」設定視窗
-  void _showIdleTimeoutSettingsDialog() {
-    const List<int> presetMinutes = [5, 15, 30, 60, 240, 0]; // 0 代表永不逾時(展示模式)
-    final int initialVal = WebSessionTimeoutListener.timeoutMinutesNotifier.value;
-    final bool isInitialCustom = !presetMinutes.contains(initialVal);
-
-    int selectedOption = isInitialCustom ? -1 : initialVal; // -1 代表自訂分鐘數
-    final TextEditingController customMinutesController = TextEditingController(
-      text: isInitialCustom ? initialVal.toString() : '120',
-    );
-
-    showDialog(
-      context: context,
-      builder: (dialogContext) => StatefulBuilder(
-        builder: (context, setDialogState) {
-          Widget buildOptionChip(int value, String label, {IconData? icon}) {
-            final bool isSelected = selectedOption == value;
-            return ChoiceChip(
-              avatar: icon != null
-                  ? Icon(icon, size: 16, color: isSelected ? Colors.white : Colors.teal)
-                  : null,
-              label: Text(
-                label,
-                style: TextStyle(
-                  color: isSelected ? Colors.white : Colors.black87,
-                  fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
-                  fontSize: 13,
-                ),
-              ),
-              selected: isSelected,
-              selectedColor: Colors.teal,
-              backgroundColor: Colors.grey.shade100,
-              showCheckmark: false,
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(10),
-                side: BorderSide(color: isSelected ? Colors.teal : Colors.grey.shade300),
-              ),
-              onSelected: (_) {
-                setDialogState(() {
-                  selectedOption = value;
-                });
-              },
+          Future<void> deleteBroadcast(String id, String titleText) async {
+            final bool? confirm = await _showFrostedConfirmDialog(
+              context: context,
+              icon: Icons.delete_outline_rounded,
+              accentColor: Colors.redAccent,
+              title: '刪除公告確認',
+              content: '確定要刪除「$titleText」嗎？\n刪除後，所有使用者端將不再顯示此筆公告。',
+              confirmLabel: '確定刪除',
             );
+
+            if (confirm != true) return;
+
+            setDialogState(() => deletingId = id);
+            try {
+              await Supabase.instance.client
+                  .from('system_broadcasts')
+                  .delete()
+                  .eq('id', id);
+              await logUserAction('刪除全域公告', details: '刪除公告標題: $titleText');
+              await loadBroadcasts();
+              if (context.mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(
+                    content: Text('✅ 公告已成功刪除'),
+                    backgroundColor: Colors.teal,
+                  ),
+                );
+              }
+            } catch (e) {
+              debugPrint('刪除公告失敗: $e');
+              if (context.mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(
+                    content: Text('刪除失敗: $e'),
+                    backgroundColor: Colors.redAccent,
+                  ),
+                );
+              }
+            } finally {
+              if (dialogContext.mounted) {
+                setDialogState(() => deletingId = null);
+              }
+            }
           }
 
-          return AlertDialog(
-            backgroundColor: Colors.white,
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-            title: const Row(
+          final String query = searchController.text.trim().toLowerCase();
+          final List<_DiagDeviceMap> filteredBroadcasts = broadcasts.where(
+            (_DiagDeviceMap b) {
+              if (query.isEmpty) return true;
+              final String t = (b['title'] ?? '').toString().toLowerCase();
+              final String m = (b['message'] ?? '').toString().toLowerCase();
+              return t.contains(query) || m.contains(query);
+            },
+          ).toList();
+
+          final bool hasDraft =
+              titleController.text.isNotEmpty || bodyController.text.isNotEmpty;
+
+          return _buildFrostedDarkDialog(
+            maxWidth: 860,
+            maxHeight: 620,
+            padding: const EdgeInsets.fromLTRB(22, 16, 22, 18),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Icon(Icons.timer_outlined, color: Colors.teal, size: 26),
-                SizedBox(width: 8),
-                Text('閒置逾時未操作設定', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
-              ],
-            ),
-            content: SizedBox(
-              width: 460,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text(
-                    '請選擇無操作時的等待時間（長時間靜態展示時，建議選用「永不逾時」）：',
-                    style: TextStyle(fontSize: 13, color: Colors.black54, height: 1.5),
-                  ),
-                  const SizedBox(height: 20),
-                  Wrap(
-                    spacing: 10,
-                    runSpacing: 10,
-                    children: [
-                      buildOptionChip(5, '5 分鐘 (預設)'),
-                      buildOptionChip(15, '15 分鐘'),
-                      buildOptionChip(30, '30 分鐘'),
-                      buildOptionChip(60, '1 小時'),
-                      buildOptionChip(240, '4 小時'),
-                      buildOptionChip(0, '永不逾時 (靜態展示模式)', icon: Icons.tv_rounded),
-                      buildOptionChip(-1, '自訂時間', icon: Icons.edit_outlined),
-                    ],
-                  ),
-                  if (selectedOption == -1) ...[
-                    const SizedBox(height: 18),
-                    TextField(
-                      controller: customMinutesController,
-                      keyboardType: TextInputType.number,
-                      decoration: InputDecoration(
-                        labelText: '自訂閒置分鐘 (1 ~ 1440 分鐘)',
-                        hintText: '例：120 代表 2 小時',
-                        suffixText: '分鐘',
-                        isDense: true,
-                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-                        focusedBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(12),
-                          borderSide: const BorderSide(color: Colors.teal, width: 2),
+                Row(
+                  children: [
+                    const Icon(
+                      Icons.campaign_rounded,
+                      color: accentAmber,
+                      size: 22,
+                    ),
+                    const SizedBox(width: 8),
+                    const Text(
+                      '全域公告',
+                      style: TextStyle(
+                        fontWeight: FontWeight.bold,
+                        fontSize: 17,
+                        color: Colors.white,
+                      ),
+                    ),
+                    const Spacer(),
+                    ElevatedButton.icon(
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: primaryOrangeBtn,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 9,
                         ),
+                        minimumSize: Size.zero,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        elevation: 0,
+                      ),
+                      onPressed: (isLoadingList || isSending)
+                          ? null
+                          : () => loadBroadcasts(),
+                      icon: isLoadingList
+                          ? const SizedBox(
+                              width: 13,
+                              height: 13,
+                              child: CircularProgressIndicator(
+                                color: Colors.white,
+                                strokeWidth: 2,
+                              ),
+                            )
+                          : const Icon(
+                              Icons.refresh_rounded,
+                              size: 15,
+                              color: Colors.white,
+                            ),
+                      label: const Text(
+                        '刷新',
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontSize: 12,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    IconButton(
+                      tooltip: '關閉',
+                      visualDensity: VisualDensity.compact,
+                      onPressed: isSending
+                          ? null
+                          : () => Navigator.pop(dialogContext),
+                      icon: const Icon(
+                        Icons.close_rounded,
+                        color: Colors.white54,
+                        size: 20,
                       ),
                     ),
                   ],
-                  if (selectedOption == 0) ...[
-                    const SizedBox(height: 16),
-                    Container(
-                      padding: const EdgeInsets.all(12),
-                      decoration: BoxDecoration(
-                        color: Colors.teal.withValues(alpha: 0.08),
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(color: Colors.teal.withValues(alpha: 0.3)),
-                      ),
-                      child: const Row(
+                ),
+                const SizedBox(height: 12),
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: _kGlassSurfaceBg.withValues(alpha: 0.85),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(
+                      color: Colors.white.withValues(alpha: 0.09),
+                    ),
+                  ),
+                  child: Column(
+                    children: [
+                      Row(
                         children: [
-                          Icon(Icons.info_outline_rounded, color: Colors.teal, size: 18),
-                          SizedBox(width: 8),
                           Expanded(
-                            child: Text(
-                              '提醒您：開啟靜態展示模式後，系統將保持常駐登入，展示結束後請記得手動登出或調回預設時間。',
-                              style: TextStyle(fontSize: 12, color: Colors.teal, height: 1.4),
+                            child: TextField(
+                              controller: titleController,
+                              onChanged: (_) => setDialogState(() {}),
+                              style: const TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w600,
+                                color: Colors.white,
+                              ),
+                              cursorColor: accentAmber,
+                              decoration: _frostedInputDecoration(
+                                hintText: '輸入公告標題...',
+                                accentColor: accentAmber,
+                                contentPadding: const EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                  vertical: 10,
+                                ),
+                                prefixIcon: const Icon(
+                                  Icons.title_rounded,
+                                  size: 17,
+                                  color: accentAmber,
+                                ),
+                              ),
+                            ),
+                          ),
+                          if (hasDraft) ...[
+                            const SizedBox(width: 8),
+                            SizedBox(
+                              height: 36,
+                              child: OutlinedButton(
+                                style: OutlinedButton.styleFrom(
+                                  foregroundColor: Colors.white70,
+                                  side: BorderSide(
+                                    color: Colors.white.withValues(alpha: 0.18),
+                                  ),
+                                  backgroundColor: _kGlassInputBg,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 12,
+                                  ),
+                                  minimumSize: Size.zero,
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(8),
+                                  ),
+                                ),
+                                onPressed: isSending
+                                    ? null
+                                    : () {
+                                        titleController.clear();
+                                        bodyController.clear();
+                                        setDialogState(() {});
+                                      },
+                                child: const Text(
+                                  '清空',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                          const SizedBox(width: 8),
+                          SizedBox(
+                            height: 36,
+                            child: ElevatedButton.icon(
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: primaryOrangeBtn,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 16,
+                                ),
+                                minimumSize: Size.zero,
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(8),
+                                ),
+                                elevation: 0,
+                              ),
+                              onPressed: isSending ? null : publishBroadcast,
+                              icon: isSending
+                                  ? const SizedBox(
+                                      width: 13,
+                                      height: 13,
+                                      child: CircularProgressIndicator(
+                                        color: Colors.white,
+                                        strokeWidth: 2,
+                                      ),
+                                    )
+                                  : const Icon(
+                                      Icons.send_rounded,
+                                      size: 14,
+                                      color: Colors.white,
+                                    ),
+                              label: const Text(
+                                '發佈推播',
+                                style: TextStyle(
+                                  color: Colors.white,
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: 12.5,
+                                ),
+                              ),
                             ),
                           ),
                         ],
                       ),
+                      const SizedBox(height: 8),
+                      TextField(
+                        controller: bodyController,
+                        maxLines: 2,
+                        onChanged: (_) => setDialogState(() {}),
+                        style: const TextStyle(
+                          fontSize: 13,
+                          height: 1.4,
+                          color: Colors.white,
+                        ),
+                        cursorColor: accentAmber,
+                        decoration: _frostedInputDecoration(
+                          hintText: '輸入欲發佈的公告內容（點擊下方歷史紀錄可快速帶入範本）...',
+                          accentColor: accentAmber,
+                          contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 10,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    ChoiceChip(
+                      visualDensity: VisualDensity.compact,
+                      label: Text(
+                        '歷史公告 (${filteredBroadcasts.length})',
+                        style: const TextStyle(
+                          color: accentAmber,
+                          fontWeight: FontWeight.bold,
+                          fontSize: 12,
+                        ),
+                      ),
+                      selected: true,
+                      selectedColor: accentAmber.withValues(alpha: 0.16),
+                      backgroundColor: _kGlassSurfaceBg,
+                      showCheckmark: false,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(8),
+                        side: BorderSide(
+                          color: accentAmber.withValues(alpha: 0.55),
+                        ),
+                      ),
+                      onSelected: (_) {},
+                    ),
+                    const Spacer(),
+                    SizedBox(
+                      width: 240,
+                      child: TextField(
+                        controller: searchController,
+                        onChanged: (_) => setDialogState(() {}),
+                        style: const TextStyle(
+                          fontSize: 12.5,
+                          color: Colors.white,
+                        ),
+                        cursorColor: accentAmber,
+                        decoration: _frostedInputDecoration(
+                          hintText: '搜尋公告標題或內容...',
+                          accentColor: accentAmber,
+                          contentPadding: const EdgeInsets.symmetric(
+                            vertical: 9,
+                            horizontal: 10,
+                          ),
+                          prefixIcon: const Icon(
+                            Icons.search_rounded,
+                            color: accentAmber,
+                            size: 18,
+                          ),
+                          suffixIcon: searchController.text.isNotEmpty
+                              ? IconButton(
+                                  icon: const Icon(
+                                    Icons.clear_rounded,
+                                    size: 15,
+                                    color: Colors.white54,
+                                  ),
+                                  onPressed: () {
+                                    searchController.clear();
+                                    setDialogState(() {});
+                                  },
+                                )
+                              : null,
+                        ),
+                      ),
                     ),
                   ],
-                ],
-              ),
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(dialogContext),
-                child: const Text('取消', style: TextStyle(color: Colors.grey)),
-              ),
-              ElevatedButton(
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: Colors.teal,
-                  padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                  elevation: 0,
                 ),
-                onPressed: () async {
-                  int targetMinutes = selectedOption;
-                  if (selectedOption == -1) {
-                    final int? parsed = int.tryParse(customMinutesController.text.trim());
-                    if (parsed == null || parsed < 1 || parsed > 1440) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                          content: Text('請輸入 1 至 1440 之間的有效分鐘數'),
-                          backgroundColor: Colors.orange,
-                        ),
-                      );
-                      return;
-                    }
-                    targetMinutes = parsed;
-                  }
+                const SizedBox(height: 10),
+                Expanded(
+                  child: isLoadingList
+                      ? const Center(
+                          child: CircularProgressIndicator(color: accentAmber),
+                        )
+                      : filteredBroadcasts.isEmpty
+                          ? const Center(
+                              child: Text(
+                                '目前無符合條件的公告紀錄',
+                                style: TextStyle(
+                                  color: Colors.white38,
+                                  fontSize: 13.5,
+                                ),
+                              ),
+                            )
+                          : Container(
+                              decoration: BoxDecoration(
+                                border: Border.all(
+                                  color: Colors.white.withValues(alpha: 0.10),
+                                ),
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              child: ClipRRect(
+                                borderRadius: BorderRadius.circular(10),
+                                child: Column(
+                                  children: [
+                                    Container(
+                                      color: _kGlassTableHeaderBg,
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 14,
+                                        vertical: 10,
+                                      ),
+                                      child: const Row(
+                                        children: [
+                                          SizedBox(
+                                            width: 136,
+                                            child: Text(
+                                              '發佈時間',
+                                              maxLines: 1,
+                                              style: TextStyle(
+                                                fontWeight: FontWeight.bold,
+                                                fontSize: 12,
+                                                color: _kGlassMutedText,
+                                              ),
+                                            ),
+                                          ),
+                                          Expanded(
+                                            flex: 3,
+                                            child: Text(
+                                              '公告標題',
+                                              maxLines: 1,
+                                              style: TextStyle(
+                                                fontWeight: FontWeight.bold,
+                                                fontSize: 12,
+                                                color: _kGlassMutedText,
+                                              ),
+                                            ),
+                                          ),
+                                          Expanded(
+                                            flex: 6,
+                                            child: Text(
+                                              '公告內容 (點擊列可帶入上方)',
+                                              maxLines: 1,
+                                              style: TextStyle(
+                                                fontWeight: FontWeight.bold,
+                                                fontSize: 12,
+                                                color: _kGlassMutedText,
+                                              ),
+                                            ),
+                                          ),
+                                          SizedBox(
+                                            width: 68,
+                                            child: Text(
+                                              '操作',
+                                              maxLines: 1,
+                                              textAlign: TextAlign.center,
+                                              style: TextStyle(
+                                                fontWeight: FontWeight.bold,
+                                                fontSize: 12,
+                                                color: _kGlassMutedText,
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                    Divider(
+                                      height: 1,
+                                      color:
+                                          Colors.white.withValues(alpha: 0.08),
+                                    ),
+                                    Expanded(
+                                      child: ListView.separated(
+                                        itemCount: filteredBroadcasts.length,
+                                        separatorBuilder: (_, _) => Divider(
+                                          height: 1,
+                                          color: Colors.white
+                                              .withValues(alpha: 0.06),
+                                        ),
+                                        itemBuilder: (
+                                          BuildContext context,
+                                          int index,
+                                        ) {
+                                          final _DiagDeviceMap b =
+                                              filteredBroadcasts[index];
+                                          final String id =
+                                              (b['id'] ?? '').toString();
+                                          final String bTitle =
+                                              (b['title'] ?? '').toString();
+                                          final String bMsg =
+                                              (b['message'] ?? '').toString();
 
-                  await WebSessionTimeoutListener.setTimeoutMinutes(targetMinutes);
-                  final String label = WebSessionTimeoutListener.formatTimeoutLabel(targetMinutes);
-                  await logUserAction('變更閒置逾時設定', details: '設定網頁閒置時間為：$label');
+                                          final DateTime time = DateTime.parse(
+                                            b['created_at'].toString(),
+                                          ).toLocal();
+                                          final String timeStr =
+                                              '${time.year}/${time.month.toString().padLeft(2, '0')}/${time.day.toString().padLeft(2, '0')} '
+                                              '${time.hour.toString().padLeft(2, '0')}:${time.minute.toString().padLeft(2, '0')}';
 
-                  if (!dialogContext.mounted || !mounted) return;
-                  Navigator.pop(dialogContext);
-                  ScaffoldMessenger.of(context).clearSnackBars();
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(
-                      content: Text('✅ 已將閒置逾時時間設定為：$label'),
-                      backgroundColor: Colors.teal,
-                    ),
-                  );
-                },
-                child: const Text('儲存設定', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
-              ),
-            ],
+                                          final bool isDeletingThis =
+                                              deletingId == id;
+
+                                          return Material(
+                                            color: index.isEven
+                                                ? _kGlassRowEvenBg
+                                                : _kGlassRowOddBg,
+                                            child: InkWell(
+                                              hoverColor: Colors.white
+                                                  .withValues(alpha: 0.04),
+                                              onTap: () {
+                                                setDialogState(() {
+                                                  titleController.text = bTitle;
+                                                  bodyController.text = bMsg;
+                                                });
+                                              },
+                                              child: Padding(
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                  horizontal: 14,
+                                                  vertical: 10,
+                                                ),
+                                                child: Row(
+                                                  children: [
+                                                    SizedBox(
+                                                      width: 136,
+                                                      child: Text(
+                                                        timeStr,
+                                                        maxLines: 1,
+                                                        style: const TextStyle(
+                                                          fontFamily: 'Courier',
+                                                          fontSize: 12,
+                                                          color:
+                                                              _kGlassMutedText,
+                                                        ),
+                                                      ),
+                                                    ),
+                                                    Expanded(
+                                                      flex: 3,
+                                                      child: Padding(
+                                                        padding:
+                                                            const EdgeInsets
+                                                                .only(
+                                                          right: 12,
+                                                        ),
+                                                        child: Text(
+                                                          bTitle,
+                                                          maxLines: 1,
+                                                          overflow: TextOverflow
+                                                              .ellipsis,
+                                                          style:
+                                                              const TextStyle(
+                                                            fontWeight:
+                                                                FontWeight.bold,
+                                                            fontSize: 13,
+                                                            color: Colors.white,
+                                                          ),
+                                                        ),
+                                                      ),
+                                                    ),
+                                                    Expanded(
+                                                      flex: 6,
+                                                      child: Padding(
+                                                        padding:
+                                                            const EdgeInsets
+                                                                .only(
+                                                          right: 10,
+                                                        ),
+                                                        child: Text(
+                                                          bMsg,
+                                                          maxLines: 2,
+                                                          overflow: TextOverflow
+                                                              .ellipsis,
+                                                          style:
+                                                              const TextStyle(
+                                                            fontSize: 12.5,
+                                                            color: Color(
+                                                              0xFFCBD5E1,
+                                                            ),
+                                                            height: 1.35,
+                                                          ),
+                                                        ),
+                                                      ),
+                                                    ),
+                                                    SizedBox(
+                                                      width: 68,
+                                                      child: Center(
+                                                        child: OutlinedButton(
+                                                          style: OutlinedButton
+                                                              .styleFrom(
+                                                            foregroundColor:
+                                                                const Color(
+                                                              0xFFF87171,
+                                                            ),
+                                                            side: BorderSide(
+                                                              color: const Color(
+                                                                0xFFF87171,
+                                                              ).withValues(
+                                                                alpha: 0.45,
+                                                              ),
+                                                            ),
+                                                            backgroundColor:
+                                                                const Color(
+                                                              0xFFF87171,
+                                                            ).withValues(
+                                                              alpha: 0.08,
+                                                            ),
+                                                            padding:
+                                                                const EdgeInsets
+                                                                    .symmetric(
+                                                              horizontal: 10,
+                                                              vertical: 5,
+                                                            ),
+                                                            minimumSize:
+                                                                Size.zero,
+                                                            tapTargetSize:
+                                                                MaterialTapTargetSize
+                                                                    .shrinkWrap,
+                                                            shape:
+                                                                RoundedRectangleBorder(
+                                                              borderRadius:
+                                                                  BorderRadius
+                                                                      .circular(
+                                                                6,
+                                                              ),
+                                                            ),
+                                                          ),
+                                                          onPressed:
+                                                              isDeletingThis
+                                                                  ? null
+                                                                  : () =>
+                                                                      deleteBroadcast(
+                                                                        id,
+                                                                        bTitle,
+                                                                      ),
+                                                          child: isDeletingThis
+                                                              ? const SizedBox(
+                                                                  width: 12,
+                                                                  height: 12,
+                                                                  child:
+                                                                      CircularProgressIndicator(
+                                                                    strokeWidth:
+                                                                        2,
+                                                                    color: Color(
+                                                                      0xFFF87171,
+                                                                    ),
+                                                                  ),
+                                                                )
+                                                              : const Text(
+                                                                  '刪除',
+                                                                  style:
+                                                                      TextStyle(
+                                                                    fontSize:
+                                                                        11.5,
+                                                                    fontWeight:
+                                                                        FontWeight
+                                                                            .bold,
+                                                                  ),
+                                                                ),
+                                                        ),
+                                                      ),
+                                                    ),
+                                                  ],
+                                                ),
+                                              ),
+                                            ),
+                                          );
+                                        },
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                ),
+              ],
+            ),
           );
         },
       ),
     );
   }
 
+  // ─────────────────────────────────────────────────────────
+  // 4. 設備所有權強制移轉（深色毛玻璃版）
+  // ─────────────────────────────────────────────────────────
+  void _showForceTransferDialog() {
+    if (!_isRoot) {
+      ScaffoldMessenger.of(context)
+        ..clearSnackBars()
+        ..showSnackBar(
+          const SnackBar(
+            content: Text('權限不足：此功能僅限系統管理員(root)使用'),
+            backgroundColor: Colors.redAccent,
+          ),
+        );
+      return;
+    }
 
-  void _showExportLogsDialog() {
-    DateTime startDate = DateTime.now().subtract(const Duration(days: 7));
-    DateTime endDate = DateTime.now();
-    bool isDownloading = false;
     TextEditingController? snController;
-    DateTime? earliestDataDate; 
+    final TextEditingController emailController = TextEditingController();
+    bool isProcessing = false;
+    bool isPreloaded = false;
+    List<_DiagDeviceMap> deviceCatalog = [];
+    _DiagDeviceMap? selectedMeta;
+
+    const Color accentRed = Color(0xFFF87171);
 
     showDialog(
       context: context,
       barrierDismissible: false,
-      builder: (dialogContext) => StatefulBuilder(
-        builder: (context, setDialogState) {
-          return AlertDialog(
-            backgroundColor: Colors.white,
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-            title: const Row(
-              children: [
-                Icon(Icons.history_edu_rounded, color: Colors.purple, size: 28),
-                SizedBox(width: 8),
-                Text('匯出系統紀錄', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
-              ],
-            ),
-            content: SizedBox(
-              width: 450,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Autocomplete<String>(
-                    optionsBuilder: (TextEditingValue textEditingValue) async {
-                      if (textEditingValue.text.isEmpty) return const Iterable<String>.empty();
-                      try {
-                        if (_isAdmin) {
-                          final res = await Supabase.instance.client
-                              .from('devices')
-                              .select('sn')
-                              .ilike('sn', '%${textEditingValue.text}%')
-                              .limit(10);
-                          return (res as List).map((e) => e['sn'].toString());
-                        } else {
-                          final res = await Supabase.instance.client.rpc('get_accessible_devices');
-                          return (res as List)
-                              .map((e) => e['sn'].toString())
-                              .where((sn) => sn.toLowerCase().contains(textEditingValue.text.toLowerCase()))
-                              .take(10);
-                        }
-                      } catch (e) {
-                        return const Iterable<String>.empty();
-                      }
-                    },
-                    onSelected: (String selection) async {
-                      try {
-                        final earliestRes = await Supabase.instance.client
-                            .from('telemetry_test')
-                            .select('created_at')
-                            .eq('device_id', selection)
-                            .order('created_at', ascending: true)
-                            .limit(1);
-                            
-                        if (earliestRes.isNotEmpty) {
-                          String rawTime = earliestRes.first['created_at'].toString();
-                          if (rawTime.length >= 19) {
-                            setDialogState(() { earliestDataDate = DateTime.parse(rawTime.substring(0, 19)); });
-                          }
-                        }
-                      } catch(e) {
-                         debugPrint('查詢最早日期失敗');
-                      }
-                    },
-                    fieldViewBuilder: (context, controller, focusNode, onFieldSubmitted) {
-                      snController = controller; 
-                      focusNode.addListener(() async {
-                         if (!focusNode.hasFocus && controller.text.isNotEmpty) {
-                            try {
-                              final earliestRes = await Supabase.instance.client
-                                  .from('telemetry_test')
-                                  .select('created_at')
-                                  .eq('device_id', controller.text)
-                                  .order('created_at', ascending: true)
-                                  .limit(1);
-                                  
-                              if (earliestRes.isNotEmpty) {
-                                String rawTime = earliestRes.first['created_at'].toString();
-                                if (rawTime.length >= 19) {
-                                  setDialogState(() { earliestDataDate = DateTime.parse(rawTime.substring(0, 19)); });
-                                }
-                              }
-                            } catch(e) {
-                              debugPrint('焦點離開時查詢最早日期失敗: $e');
-                            }
-                         }
-                      });
+      barrierColor: Colors.black.withValues(alpha: 0.55),
+      builder: (BuildContext dialogContext) => StatefulBuilder(
+        builder: (BuildContext context, StateSetter setDialogState) {
+          Future<void> preloadCatalog() async {
+            try {
+              final dynamic res = await Supabase.instance.client
+                  .rpc('get_all_devices_admin');
+              if (dialogContext.mounted && res is List) {
+                setDialogState(() {
+                  deviceCatalog = res
+                      .map((dynamic e) => _DiagDeviceMap.from(e as Map))
+                      .where(
+                        (_DiagDeviceMap m) =>
+                            (m['sn'] ?? '').toString().isNotEmpty,
+                      )
+                      .toList();
+                });
+              }
+            } catch (_) {}
+          }
 
-                      return TextField(
-                        controller: controller,
-                        focusNode: focusNode,
-                        decoration: InputDecoration(
-                          labelText: '逆變器序號 (SN)',
-                          hintText: '請輸入逆變器序號',
-                          border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-                          focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: Colors.purple, width: 2)),
-                        ),
-                      );
-                    },
-                    optionsViewBuilder: (context, onSelected, options) {
-                      return Align(
-                        alignment: Alignment.topLeft,
-                        child: Material(
-                          elevation: 4,
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                          child: ConstrainedBox(
-                            constraints: const BoxConstraints(maxHeight: 200, maxWidth: 418), 
-                            child: ListView.builder(
-                              padding: EdgeInsets.zero,
-                              shrinkWrap: true,
-                              itemCount: options.length,
-                              itemBuilder: (BuildContext context, int index) {
-                                final String option = options.elementAt(index);
-                                return InkWell(
-                                  onTap: () => onSelected(option),
-                                  child: Padding(
-                                    padding: const EdgeInsets.all(16.0),
-                                    child: Text(option, style: const TextStyle(fontWeight: FontWeight.bold)),
-                                  ),
-                                );
-                              },
-                            ),
-                          ),
-                        ),
-                      );
-                    },
+          if (!isPreloaded) {
+            isPreloaded = true;
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              preloadCatalog();
+            });
+          }
+
+          void syncSelectedMeta(String rawSn) {
+            final String target = rawSn.trim().toLowerCase();
+            _DiagDeviceMap? hit;
+            if (target.isNotEmpty) {
+              for (final _DiagDeviceMap d in deviceCatalog) {
+                if ((d['sn'] ?? '').toString().toLowerCase() == target) {
+                  hit = d;
+                  break;
+                }
+              }
+            }
+            setDialogState(() => selectedMeta = hit);
+          }
+
+          Future<void> submitTransfer() async {
+            final String targetSn = snController?.text.trim() ?? '';
+            final String targetEmail = emailController.text.trim();
+
+            if (targetSn.isEmpty || targetEmail.isEmpty) {
+              ScaffoldMessenger.of(context)
+                ..clearSnackBars()
+                ..showSnackBar(
+                  const SnackBar(
+                    content: Text('逆變器序號與接收者信箱均不得為空'),
+                    backgroundColor: Colors.orange,
                   ),
-                  const SizedBox(height: 16),
-                  
-                  Row(
+                );
+              return;
+            }
+
+            setDialogState(() => isProcessing = true);
+
+            try {
+              final _DiagDeviceMap? deviceData = await Supabase.instance.client
+                  .from('devices')
+                  .select('id')
+                  .eq('sn', targetSn)
+                  .maybeSingle();
+
+              if (!dialogContext.mounted || !context.mounted) return;
+
+              if (deviceData == null) {
+                ScaffoldMessenger.of(context)
+                  ..clearSnackBars()
+                  ..showSnackBar(
+                    const SnackBar(
+                      content: Text('查無此設備序號，請重新確認'),
+                      backgroundColor: Colors.redAccent,
+                    ),
+                  );
+                setDialogState(() => isProcessing = false);
+                return;
+              }
+
+              final int deviceId = deviceData['id'] as int;
+
+              final dynamic response = await Supabase.instance.client.rpc(
+                'force_transfer_device_ownership',
+                params: {
+                  'p_device_id': deviceId,
+                  'p_target_email': targetEmail,
+                },
+              );
+
+              if (!dialogContext.mounted || !context.mounted) return;
+
+              if (response['success'] == true) {
+                await logUserAction(
+                  '強制移轉設備',
+                  details: '將設備 (SN: $targetSn) 強制移轉給 $targetEmail',
+                );
+                if (!dialogContext.mounted || !context.mounted) return;
+                Navigator.pop(dialogContext);
+                ScaffoldMessenger.of(context)
+                  ..clearSnackBars()
+                  ..showSnackBar(
+                    SnackBar(
+                      content: Text(
+                        (response['message'] ?? '設備移轉成功！').toString(),
+                      ),
+                      backgroundColor: Colors.teal,
+                    ),
+                  );
+              } else {
+                ScaffoldMessenger.of(context)
+                  ..clearSnackBars()
+                  ..showSnackBar(
+                    SnackBar(
+                      content: Text(
+                        (response['message'] ?? '設備移轉失敗').toString(),
+                      ),
+                      backgroundColor: Colors.redAccent,
+                    ),
+                  );
+                setDialogState(() => isProcessing = false);
+              }
+            } catch (e) {
+              if (dialogContext.mounted && context.mounted) {
+                ScaffoldMessenger.of(context)
+                  ..clearSnackBars()
+                  ..showSnackBar(
+                    SnackBar(
+                      content: Text('發生錯誤: $e'),
+                      backgroundColor: Colors.redAccent,
+                    ),
+                  );
+                setDialogState(() => isProcessing = false);
+              }
+            }
+          }
+
+          return _buildFrostedDarkDialog(
+            maxWidth: 480,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    const Icon(
+                      Icons.gavel_rounded,
+                      color: accentRed,
+                      size: 22,
+                    ),
+                    const SizedBox(width: 8),
+                    const Text(
+                      '設備所有權強制移轉',
+                      style: TextStyle(
+                        fontWeight: FontWeight.bold,
+                        fontSize: 17,
+                        color: Colors.white,
+                      ),
+                    ),
+                    const Spacer(),
+                    IconButton(
+                      tooltip: '關閉',
+                      visualDensity: VisualDensity.compact,
+                      onPressed: isProcessing
+                          ? null
+                          : () => Navigator.pop(dialogContext),
+                      icon: const Icon(
+                        Icons.close_rounded,
+                        color: Colors.white54,
+                        size: 20,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 9,
+                  ),
+                  decoration: BoxDecoration(
+                    color: accentRed.withValues(alpha: 0.10),
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(
+                      color: accentRed.withValues(alpha: 0.35),
+                    ),
+                  ),
+                  child: const Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Expanded(
-                        child: InkWell(
-                          onTap: () async {
-                            final picked = await showDatePicker(
-                              context: context,
-                              initialDate: startDate,
-                              firstDate: earliestDataDate ?? DateTime(2020),
-                              lastDate: endDate,
-                            );
-                            if (picked != null) setDialogState(() => startDate = picked);
-                          },
-                          child: InputDecorator(
-                            decoration: InputDecoration(
-                              labelText: '起始日期',
-                              border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-                            ),
-                            child: Text('${startDate.year}/${startDate.month}/${startDate.day}', style: const TextStyle(fontSize: 14)),
-                          ),
-                        ),
+                      Icon(
+                        Icons.warning_amber_rounded,
+                        color: accentRed,
+                        size: 17,
                       ),
-                      const Padding(
-                        padding: EdgeInsets.symmetric(horizontal: 12.0),
-                        child: Icon(Icons.arrow_forward_rounded, color: Colors.black38, size: 16),
-                      ),
+                      SizedBox(width: 8),
                       Expanded(
-                        child: InkWell(
-                          onTap: () async {
-                            final picked = await showDatePicker(
-                              context: context,
-                              initialDate: endDate,
-                              firstDate: startDate,
-                              lastDate: DateTime.now(),
-                            );
-                            if (picked != null) setDialogState(() => endDate = picked);
-                          },
-                          child: InputDecorator(
-                            decoration: InputDecoration(
-                              labelText: '結束日期',
-                              border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-                            ),
-                            child: Text('${endDate.year}/${endDate.month}/${endDate.day}', style: const TextStyle(fontSize: 14)),
+                        child: Text(
+                          '此操作將無條件轉移指定設備所有權至新帳號，並自動清除所有歷史分享紀錄。',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: Color(0xFFFCA5A5),
+                            height: 1.45,
+                            fontWeight: FontWeight.w600,
                           ),
                         ),
                       ),
                     ],
                   ),
-                  const SizedBox(height: 16),
-                  
+                ),
+                const SizedBox(height: 16),
+                const Text(
+                  '目標逆變器序號 (SN)',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.bold,
+                    color: _kGlassMutedText,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Autocomplete<String>(
+                  optionsBuilder: (TextEditingValue textEditingValue) async {
+                    final String q =
+                        textEditingValue.text.trim().toLowerCase();
+                    if (q.isEmpty) return const Iterable<String>.empty();
+
+                    if (deviceCatalog.isNotEmpty) {
+                      return deviceCatalog
+                          .where((_DiagDeviceMap d) {
+                            final String sn =
+                                (d['sn'] ?? '').toString().toLowerCase();
+                            final String name =
+                                (d['name'] ?? '').toString().toLowerCase();
+                            final String owner = (d['owner_email'] ?? '')
+                                .toString()
+                                .toLowerCase();
+                            return sn.contains(q) ||
+                                name.contains(q) ||
+                                owner.contains(q);
+                          })
+                          .take(10)
+                          .map(
+                            (_DiagDeviceMap d) => (d['sn'] ?? '').toString(),
+                          );
+                    }
+
+                    try {
+                      final dynamic res = await Supabase.instance.client
+                          .from('devices')
+                          .select('sn')
+                          .ilike('sn', '%$q%')
+                          .limit(10);
+                      return (res as List)
+                          .map((dynamic e) => e['sn'].toString());
+                    } catch (_) {
+                      return const Iterable<String>.empty();
+                    }
+                  },
+                  onSelected: (String selection) {
+                    syncSelectedMeta(selection);
+                  },
+                  fieldViewBuilder: (
+                    BuildContext context,
+                    TextEditingController controller,
+                    FocusNode focusNode,
+                    VoidCallback onFieldSubmitted,
+                  ) {
+                    snController = controller;
+                    return TextField(
+                      controller: controller,
+                      focusNode: focusNode,
+                      enabled: !isProcessing,
+                      onChanged: syncSelectedMeta,
+                      style: const TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                        color: Colors.white,
+                      ),
+                      cursorColor: accentRed,
+                      decoration: _frostedInputDecoration(
+                        hintText: '輸入序號、名稱或原擁有者信箱搜尋...',
+                        accentColor: accentRed,
+                        prefixIcon: const Icon(
+                          Icons.qr_code_rounded,
+                          size: 17,
+                          color: accentRed,
+                        ),
+                        suffixIcon:
+                            (!isProcessing && controller.text.isNotEmpty)
+                                ? IconButton(
+                                    icon: const Icon(
+                                      Icons.clear_rounded,
+                                      size: 15,
+                                      color: Colors.white54,
+                                    ),
+                                    onPressed: () {
+                                      controller.clear();
+                                      syncSelectedMeta('');
+                                    },
+                                  )
+                                : null,
+                      ),
+                    );
+                  },
+                  optionsViewBuilder: (
+                    BuildContext context,
+                    AutocompleteOnSelected<String> onSelected,
+                    Iterable<String> options,
+                  ) {
+                    return Align(
+                      alignment: Alignment.topLeft,
+                      child: Material(
+                        elevation: 10,
+                        color: const Color(0xFF18222F),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(8),
+                          side: BorderSide(
+                            color: Colors.white.withValues(alpha: 0.14),
+                          ),
+                        ),
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(
+                            maxHeight: 220,
+                            maxWidth: 436,
+                          ),
+                          child: ListView.separated(
+                            padding: EdgeInsets.zero,
+                            shrinkWrap: true,
+                            itemCount: options.length,
+                            separatorBuilder: (_, _) => Divider(
+                              height: 1,
+                              color: Colors.white.withValues(alpha: 0.08),
+                            ),
+                            itemBuilder: (BuildContext context, int index) {
+                              final String sn = options.elementAt(index);
+                              _DiagDeviceMap? meta;
+                              for (final _DiagDeviceMap d in deviceCatalog) {
+                                if (d['sn'].toString() == sn) {
+                                  meta = d;
+                                  break;
+                                }
+                              }
+                              return InkWell(
+                                hoverColor:
+                                    Colors.white.withValues(alpha: 0.06),
+                                onTap: () => onSelected(sn),
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 12,
+                                    vertical: 9,
+                                  ),
+                                  child: Row(
+                                    children: [
+                                      Text(
+                                        sn,
+                                        style: const TextStyle(
+                                          fontFamily: 'Courier',
+                                          fontWeight: FontWeight.bold,
+                                          fontSize: 12.5,
+                                          color: Colors.white,
+                                        ),
+                                      ),
+                                      if (meta != null) ...[
+                                        const SizedBox(width: 8),
+                                        Expanded(
+                                          child: Text(
+                                            '${meta['name'] ?? ''} · ${meta['owner_email'] ?? '--'}',
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: const TextStyle(
+                                              fontSize: 11.5,
+                                              color: _kGlassMutedText,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ],
+                                  ),
+                                ),
+                              );
+                            },
+                          ),
+                        ),
+                      ),
+                    );
+                  },
+                ),
+                if (selectedMeta != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 6, left: 2),
+                    child: Row(
+                      children: [
+                        const Icon(
+                          Icons.info_outline_rounded,
+                          size: 13,
+                          color: _kGlassMutedText,
+                        ),
+                        const SizedBox(width: 5),
+                        Expanded(
+                          child: Text(
+                            '目前歸屬：${selectedMeta!['name'] ?? '未命名'}  ·  ${selectedMeta!['owner_email'] ?? '--'}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 11.5,
+                              color: _kGlassMutedText,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                const SizedBox(height: 14),
+                const Text(
+                  '接收者帳號 (新擁有者信箱)',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.bold,
+                    color: _kGlassMutedText,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                TextField(
+                  controller: emailController,
+                  enabled: !isProcessing,
+                  keyboardType: TextInputType.emailAddress,
+                  onChanged: (_) => setDialogState(() {}),
+                  onSubmitted: (_) {
+                    if (!isProcessing) submitTransfer();
+                  },
+                  style: const TextStyle(fontSize: 13, color: Colors.white),
+                  cursorColor: accentRed,
+                  decoration: _frostedInputDecoration(
+                    hintText: '輸入新擁有者的註冊電子郵件...',
+                    accentColor: accentRed,
+                    prefixIcon: const Icon(
+                      Icons.person_outline_rounded,
+                      size: 18,
+                      color: accentRed,
+                    ),
+                    suffixIcon:
+                        (!isProcessing && emailController.text.isNotEmpty)
+                            ? IconButton(
+                                icon: const Icon(
+                                  Icons.clear_rounded,
+                                  size: 15,
+                                  color: Colors.white54,
+                                ),
+                                onPressed: () {
+                                  emailController.clear();
+                                  setDialogState(() {});
+                                },
+                              )
+                            : null,
+                  ),
+                ),
+                const SizedBox(height: 20),
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: SizedBox(
+                    height: 36,
+                    child: ElevatedButton.icon(
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: Colors.redAccent,
+                        padding: const EdgeInsets.symmetric(horizontal: 18),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        elevation: 0,
+                      ),
+                      onPressed: isProcessing ? null : submitTransfer,
+                      icon: isProcessing
+                          ? const SizedBox(
+                              width: 13,
+                              height: 13,
+                              child: CircularProgressIndicator(
+                                color: Colors.white,
+                                strokeWidth: 2,
+                              ),
+                            )
+                          : const Icon(
+                              Icons.gavel_rounded,
+                              size: 15,
+                              color: Colors.white,
+                            ),
+                      label: const Text(
+                        '強制移轉',
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontWeight: FontWeight.bold,
+                          fontSize: 12.5,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  // ─────────────────────────────────────────────────────────
+  // 5. 閒置逾時設定（深色毛玻璃版）
+  // ─────────────────────────────────────────────────────────
+  void _showIdleTimeoutSettingsDialog() {
+    const List<int> presetMinutes = [5, 15, 30, 60, 240, 0];
+    final int initialVal =
+        WebSessionTimeoutListener.timeoutMinutesNotifier.value;
+    final bool isInitialCustom = !presetMinutes.contains(initialVal);
+
+    int selectedOption = isInitialCustom ? -1 : initialVal;
+    final TextEditingController customMinutesController = TextEditingController(
+      text: isInitialCustom ? initialVal.toString() : '120',
+    );
+
+    const Color accentTeal = Color(0xFF2DD4BF);
+    const Color accentAmber = Color(0xFFFBBF24);
+
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      barrierColor: Colors.black.withValues(alpha: 0.55),
+      builder: (BuildContext dialogContext) => StatefulBuilder(
+        builder: (BuildContext context, StateSetter setDialogState) {
+          Widget buildOptionChip(int value, String label, {IconData? icon}) {
+            final bool isSelected = selectedOption == value;
+            return ChoiceChip(
+              visualDensity: VisualDensity.compact,
+              avatar: icon != null
+                  ? Icon(
+                      icon,
+                      size: 15,
+                      color: isSelected ? accentTeal : Colors.white54,
+                    )
+                  : null,
+              label: Text(
+                label,
+                style: TextStyle(
+                  color: isSelected ? Colors.white : Colors.white70,
+                  fontWeight: FontWeight.bold,
+                  fontSize: 12,
+                ),
+              ),
+              selected: isSelected,
+              selectedColor: accentTeal.withValues(alpha: 0.24),
+              backgroundColor: _kGlassSurfaceBg,
+              showCheckmark: false,
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(8),
+                side: BorderSide(
+                  color: isSelected
+                      ? accentTeal.withValues(alpha: 0.75)
+                      : Colors.white.withValues(alpha: 0.12),
+                ),
+              ),
+              onSelected: (_) {
+                setDialogState(() => selectedOption = value);
+              },
+            );
+          }
+
+          Future<void> saveTimeout() async {
+            int targetMinutes = selectedOption;
+            if (selectedOption == -1) {
+              final int? parsed =
+                  int.tryParse(customMinutesController.text.trim());
+              if (parsed == null || parsed < 1 || parsed > 1440) {
+                ScaffoldMessenger.of(context)
+                  ..clearSnackBars()
+                  ..showSnackBar(
+                    const SnackBar(
+                      content: Text('請輸入 1 至 1440 之間的有效分鐘數'),
+                      backgroundColor: Colors.orange,
+                    ),
+                  );
+                return;
+              }
+              targetMinutes = parsed;
+            }
+
+            await WebSessionTimeoutListener.setTimeoutMinutes(targetMinutes);
+            final String label =
+                WebSessionTimeoutListener.formatTimeoutLabel(targetMinutes);
+            await logUserAction('變更閒置逾時設定', details: '設定網頁閒置時間為：$label');
+
+            if (!dialogContext.mounted || !mounted) return;
+            Navigator.pop(dialogContext);
+            ScaffoldMessenger.of(context)
+              ..clearSnackBars()
+              ..showSnackBar(
+                SnackBar(
+                  content: Text('✅ 已將閒置逾時時間設定為：$label'),
+                  backgroundColor: Colors.teal,
+                ),
+              );
+          }
+
+          final String currentStatusText =
+              WebSessionTimeoutListener.formatTimeoutLabel(initialVal);
+
+          return _buildFrostedDarkDialog(
+            maxWidth: 480,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    const Icon(
+                      Icons.timer_outlined,
+                      color: accentAmber,
+                      size: 22,
+                    ),
+                    const SizedBox(width: 8),
+                    const Text(
+                      '閒置逾時設定',
+                      style: TextStyle(
+                        fontWeight: FontWeight.bold,
+                        fontSize: 17,
+                        color: Colors.white,
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 3,
+                      ),
+                      decoration: BoxDecoration(
+                        color: _kGlassSurfaceBg,
+                        borderRadius: BorderRadius.circular(6),
+                        border: Border.all(
+                          color: Colors.white.withValues(alpha: 0.14),
+                        ),
+                      ),
+                      child: Text(
+                        '目前：$currentStatusText',
+                        style: const TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                          color: _kGlassMutedText,
+                        ),
+                      ),
+                    ),
+                    const Spacer(),
+                    IconButton(
+                      tooltip: '關閉',
+                      visualDensity: VisualDensity.compact,
+                      onPressed: () => Navigator.pop(dialogContext),
+                      icon: const Icon(
+                        Icons.close_rounded,
+                        color: Colors.white54,
+                        size: 20,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                const Text(
+                  '選擇未操作自動登出等待時間（展場常駐顯示請選「永不逾時」）：',
+                  style: TextStyle(fontSize: 12.5, color: _kGlassMutedText),
+                ),
+                const SizedBox(height: 14),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    buildOptionChip(5, '5 分鐘 (預設)'),
+                    buildOptionChip(15, '15 分鐘'),
+                    buildOptionChip(30, '30 分鐘'),
+                    buildOptionChip(60, '1 小時'),
+                    buildOptionChip(240, '4 小時'),
+                    buildOptionChip(
+                      0,
+                      '永不逾時 (展示模式)',
+                      icon: Icons.tv_rounded,
+                    ),
+                    buildOptionChip(
+                      -1,
+                      '自訂分鐘',
+                      icon: Icons.edit_outlined,
+                    ),
+                  ],
+                ),
+                if (selectedOption == -1) ...[
+                  const SizedBox(height: 14),
+                  TextField(
+                    controller: customMinutesController,
+                    keyboardType: TextInputType.number,
+                    onSubmitted: (_) => saveTimeout(),
+                    style: const TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                      color: Colors.white,
+                    ),
+                    cursorColor: accentTeal,
+                    decoration: _frostedInputDecoration(
+                      hintText: '輸入 1 ~ 1440 分鐘 (例：120 代表 2 小時)',
+                      accentColor: accentTeal,
+                      suffixText: '分鐘',
+                      prefixIcon: const Icon(
+                        Icons.schedule_rounded,
+                        size: 17,
+                        color: accentTeal,
+                      ),
+                    ),
+                  ),
+                ],
+                if (selectedOption == 0) ...[
+                  const SizedBox(height: 14),
                   Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 9,
+                    ),
                     decoration: BoxDecoration(
-                      color: Colors.grey.shade50,
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: Colors.grey.shade300),
+                      color: accentTeal.withValues(alpha: 0.10),
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(
+                        color: accentTeal.withValues(alpha: 0.35),
+                      ),
                     ),
                     child: const Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Icon(Icons.table_chart_rounded, color: Colors.green, size: 20),
+                        Icon(
+                          Icons.info_outline_rounded,
+                          color: accentTeal,
+                          size: 16,
+                        ),
                         SizedBox(width: 8),
-                        Text('匯出格式：.CSV', style: TextStyle(color: Colors.black87, fontWeight: FontWeight.bold)),
+                        Expanded(
+                          child: Text(
+                            '開啟靜態展示模式後，系統將保持常駐登入，展示結束後請記得手動登出或調回預設時間。',
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: Color(0xFF99F6E4),
+                              height: 1.4,
+                            ),
+                          ),
+                        ),
                       ],
                     ),
                   ),
                 ],
+                const SizedBox(height: 20),
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: SizedBox(
+                    height: 36,
+                    child: ElevatedButton.icon(
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: Colors.teal.shade600,
+                        padding: const EdgeInsets.symmetric(horizontal: 18),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        elevation: 0,
+                      ),
+                      onPressed: saveTimeout,
+                      icon: const Icon(
+                        Icons.check_rounded,
+                        size: 16,
+                        color: Colors.white,
+                      ),
+                      label: const Text(
+                        '儲存設定',
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontWeight: FontWeight.bold,
+                          fontSize: 12.5,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  // ─────────────────────────────────────────────────────────
+  // 6. 匯出系統紀錄（深色毛玻璃版 + 深色日曆選擇器）
+  // ─────────────────────────────────────────────────────────
+  void _showExportLogsDialog() {
+    DateTime startDate = DateTime.now().subtract(const Duration(days: 7));
+    DateTime endDate = DateTime.now();
+    bool isDownloading = false;
+    bool isPreloaded = false;
+    TextEditingController? snController;
+    DateTime? earliestDataDate;
+    List<_DiagDeviceMap> deviceCatalog = [];
+
+    const Color accentPurple = Color(0xFFC084FC);
+    const Color accentTeal = Color(0xFF2DD4BF);
+
+    String fmtDate(DateTime d) =>
+        '${d.year}/${d.month.toString().padLeft(2, '0')}/${d.day.toString().padLeft(2, '0')}';
+
+    Future<DateTime?> pickDarkDate({
+      required BuildContext ctx,
+      required DateTime initialDate,
+      required DateTime firstDate,
+      required DateTime lastDate,
+    }) {
+      return showDatePicker(
+        context: ctx,
+        initialDate: initialDate,
+        firstDate: firstDate,
+        lastDate: lastDate,
+        builder: (BuildContext context, Widget? child) {
+          return Theme(
+            data: ThemeData.dark().copyWith(
+              colorScheme: const ColorScheme.dark(
+                primary: accentPurple,
+                onPrimary: Colors.black,
+                surface: _kGlassDialogBg,
+                onSurface: Colors.white,
+              ),
+              dialogTheme: const DialogThemeData(
+                backgroundColor: _kGlassDialogBg,
               ),
             ),
-            actions: [
-              TextButton(
-                onPressed: isDownloading ? null : () => Navigator.pop(dialogContext),
-                child: const Text('取消', style: TextStyle(color: Colors.grey)),
-              ),
-              ElevatedButton(
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: Colors.purple,
-                  padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                  elevation: 0,
-                ),
-                onPressed: isDownloading ? null : () async {
-                  final targetSn = snController?.text.trim() ?? '';
-                  if (targetSn.isEmpty) {
-                    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('請輸入逆變器序號'), backgroundColor: Colors.redAccent));
-                    return;
-                  }
-
-                  setDialogState(() => isDownloading = true);
-
-                  try {
-                    if (!_isAdmin) {
-                      final check = await Supabase.instance.client.rpc('get_accessible_devices');
-                      if (!context.mounted) return; 
-                      
-                      final allowedSns = (check as List).map((e) => e['sn'].toString()).toList();
-                      if (!allowedSns.contains(targetSn)) {
-                        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('權限不足，您只能匯出擁有的設備紀錄'), backgroundColor: Colors.redAccent));
-                        setDialogState(() => isDownloading = false);
-                        return;
-                      }
-                    }
-
-                    final startDay = DateTime(startDate.year, startDate.month, startDate.day, 0, 0, 0);
-                    final startIso = startDay.toIso8601String();
-                    
-                    final endDay = DateTime(endDate.year, endDate.month, endDate.day, 23, 59, 59);
-                    final endIso = endDay.toIso8601String();
-
-                    Future<List<dynamic>> fetchAllPages(String tableName, String selectFields) async {
-                      List<dynamic> allData = [];
-                      int offset = 0;
-                      const int limitSize = 1000;
-                      bool hasMore = true;
-
-                      while (hasMore) {
-                        final chunk = await Supabase.instance.client
-                            .from(tableName)
-                            .select(selectFields)
-                            .eq('device_id', targetSn)
-                            .gte('created_at', startIso)
-                            .lte('created_at', endIso)
-                            .order('created_at', ascending: true)
-                            .range(offset, offset + limitSize - 1); 
-
-                        allData.addAll(chunk);
-                        if (chunk.length < limitSize) {
-                          hasMore = false; 
-                        } else {
-                          offset += limitSize; 
-                        }
-                      }
-                      return allData;
-                    }
-
-                    final testData = await fetchAllPages(
-                      'telemetry_test', 
-                      'created_at, battery_voltage, battery_capacity, battery_current, ac_in_v_r, ac_in_v_s, ac_in_freq, ac_out_v_r, ac_out_v_s'
-                    );
-
-                    final invPsData = await fetchAllPages(
-                      'telemetry_inv_ps', 
-                      'created_at, solar1_input_power, solar2_input_power, ac_in_total_active_power, ac_out_total_active_power, ac_out_power_percentage'
-                    );
-
-                    Map<String, Map<String, dynamic>> combined = {};
-
-                    void mergeData(List<dynamic> rows) {
-                      for (var row in rows) {
-                        String timeStr = row['created_at'].toString();
-                        if (timeStr.length >= 16) {
-                          String key = timeStr.substring(0, 16);
-                          if (!combined.containsKey(key)) combined[key] = {'created_at': timeStr};
-                          combined[key]!.addAll(row);
-                        }
-                      }
-                    }
-
-                    mergeData(testData);
-                    mergeData(invPsData);
-
-                    if (!dialogContext.mounted || !context.mounted) return;
-
-                    if (combined.isEmpty) {
-                      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('該區間無任何運作紀錄'), backgroundColor: Colors.orange));
-                      setDialogState(() => isDownloading = false);
-                      return;
-                    }
-
-                    List<String> headers = [
-                      '時間', '電池電壓(V)', '電池容量(%)', '電池電流(A)',
-                      'L1市電電壓(V)', 'L2市電電壓(V)', '市電頻率(Hz)',
-                      'L1輸出電壓(V)', 'L2輸出電壓(V)',
-                      'PV1輸入功率(W)', 'PV2輸入功率(W)',
-                      '市電總輸入功率(W)', '總輸出功率(W)', '負載量(%)'
-                    ];
-                    
-                    List<String> csvRows = [headers.join(',')];
-                    var sortedKeys = combined.keys.toList()..sort();
-                    
-                    Map<String, String> lastValues = {};
-
-                    for (var key in sortedKeys) {
-                      var row = combined[key]!;
-                      
-                      String getValue(String colName) {
-                        if (row[colName] != null && row[colName].toString().isNotEmpty) {
-                          lastValues[colName] = row[colName].toString();
-                        }
-                        return lastValues[colName] ?? '';
-                      }
-
-                      String formattedTime = key.replaceAll('T', ' ');
-
-                      csvRows.add([
-                        formattedTime,
-                        getValue('battery_voltage'),
-                        getValue('battery_capacity'),
-                        getValue('battery_current'),
-                        getValue('ac_in_v_r'),
-                        getValue('ac_in_v_s'),
-                        getValue('ac_in_freq'),
-                        getValue('ac_out_v_r'),
-                        getValue('ac_out_v_s'),
-                        getValue('solar1_input_power'),
-                        getValue('solar2_input_power'),
-                        getValue('ac_in_total_active_power'),
-                        getValue('ac_out_total_active_power'),
-                        getValue('ac_out_power_percentage')
-                      ].join(','));
-                    }
-
-                    String csvContent = '\uFEFF${csvRows.join('\n')}';
-                    final bytes = utf8.encode(csvContent);
-
-                    if (kIsWeb) {
-                      html.AnchorElement(
-                        href: html.Url.createObjectUrlFromBlob(html.Blob([bytes]))
-                      )
-                        ..setAttribute("download", "FTESS_系統紀錄_$targetSn.csv")
-                        ..click();
-                    } else {
-                      final base64Str = base64Encode(bytes);
-                      final url = Uri.parse('data:text/csv;charset=utf-8;base64,$base64Str');
-                      try {
-                        await launchUrl(url, webOnlyWindowName: '_blank');
-                      } catch (e) {
-                        debugPrint('開啟下載失敗: $e');
-                      }
-                    }
-
-                    if (!dialogContext.mounted || !context.mounted) return;
-                    Navigator.pop(dialogContext);
-
-                    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-                      content: Text('✅ 設備 $targetSn 的紀錄已成功下載！'), 
-                      backgroundColor: Colors.teal,
-                      duration: const Duration(seconds: 4),
-                    ));
-
-                  } catch (e) {
-                    if (context.mounted) {
-                      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('匯出失敗: $e'), backgroundColor: Colors.redAccent));
-                    }
-                  } finally {
-                    if (dialogContext.mounted) {
-                      setDialogState(() => isDownloading = false);
-                    }
-                  }
-                },
-                child: isDownloading 
-                  ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2))
-                  : const Text('下載', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
-              )
-            ],
+            child: child!,
           );
-        }
+        },
+      );
+    }
+
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      barrierColor: Colors.black.withValues(alpha: 0.55),
+      builder: (BuildContext dialogContext) => StatefulBuilder(
+        builder: (BuildContext context, StateSetter setDialogState) {
+          Future<void> preloadCatalog() async {
+            try {
+              final SupabaseClient supabase = Supabase.instance.client;
+              final dynamic res = _isAdmin
+                  ? await supabase.rpc('get_all_devices_admin')
+                  : await supabase.rpc('get_accessible_devices');
+              if (dialogContext.mounted && res is List) {
+                setDialogState(() {
+                  deviceCatalog = res
+                      .map((dynamic e) => _DiagDeviceMap.from(e as Map))
+                      .where(
+                        (_DiagDeviceMap m) =>
+                            (m['sn'] ?? '').toString().isNotEmpty,
+                      )
+                      .toList();
+                });
+              }
+            } catch (_) {}
+          }
+
+          if (!isPreloaded) {
+            isPreloaded = true;
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              preloadCatalog();
+            });
+          }
+
+          Future<void> queryEarliestDate(String sn) async {
+            final String clean = sn.trim();
+            if (clean.isEmpty) return;
+            try {
+              final List<dynamic> earliestRes = await Supabase.instance.client
+                  .from('telemetry_test')
+                  .select('created_at')
+                  .eq('device_id', clean)
+                  .order('created_at', ascending: true)
+                  .limit(1);
+
+              if (earliestRes.isNotEmpty && dialogContext.mounted) {
+                final String rawTime =
+                    earliestRes.first['created_at'].toString();
+                if (rawTime.length >= 19) {
+                  setDialogState(() {
+                    earliestDataDate = DateTime.parse(rawTime.substring(0, 19));
+                  });
+                }
+              }
+            } catch (_) {}
+          }
+
+          Future<void> startExport() async {
+            final String targetSn = snController?.text.trim() ?? '';
+            if (targetSn.isEmpty) {
+              ScaffoldMessenger.of(context)
+                ..clearSnackBars()
+                ..showSnackBar(
+                  const SnackBar(
+                    content: Text('請先輸入或選擇逆變器序號'),
+                    backgroundColor: Colors.orange,
+                  ),
+                );
+              return;
+            }
+
+            setDialogState(() => isDownloading = true);
+
+            try {
+              if (!_isAdmin) {
+                final dynamic check = await Supabase.instance.client
+                    .rpc('get_accessible_devices');
+                if (!context.mounted) return;
+
+                final List<String> allowedSns = (check as List)
+                    .map((dynamic e) => e['sn'].toString())
+                    .toList();
+                if (!allowedSns.contains(targetSn)) {
+                  ScaffoldMessenger.of(context)
+                    ..clearSnackBars()
+                    ..showSnackBar(
+                      const SnackBar(
+                        content: Text('權限不足，您只能匯出擁有的設備紀錄'),
+                        backgroundColor: Colors.redAccent,
+                      ),
+                    );
+                  setDialogState(() => isDownloading = false);
+                  return;
+                }
+              }
+
+              final String startIso = DateTime(
+                startDate.year,
+                startDate.month,
+                startDate.day,
+                0,
+                0,
+                0,
+              ).toIso8601String();
+              final String endIso = DateTime(
+                endDate.year,
+                endDate.month,
+                endDate.day,
+                23,
+                59,
+                59,
+              ).toIso8601String();
+
+              Future<List<dynamic>> fetchAllPages(
+                String tableName,
+                String selectFields,
+              ) async {
+                final List<dynamic> allData = [];
+                int offset = 0;
+                const int limitSize = 1000;
+                bool hasMore = true;
+
+                while (hasMore) {
+                  final List<dynamic> chunk = await Supabase.instance.client
+                      .from(tableName)
+                      .select(selectFields)
+                      .eq('device_id', targetSn)
+                      .gte('created_at', startIso)
+                      .lte('created_at', endIso)
+                      .order('created_at', ascending: true)
+                      .range(offset, offset + limitSize - 1);
+
+                  allData.addAll(chunk);
+                  if (chunk.length < limitSize) {
+                    hasMore = false;
+                  } else {
+                    offset += limitSize;
+                  }
+                }
+                return allData;
+              }
+
+              final List<dynamic> testData = await fetchAllPages(
+                'telemetry_test',
+                'created_at, battery_voltage, battery_capacity, battery_current, ac_in_v_r, ac_in_v_s, ac_in_freq, ac_out_v_r, ac_out_v_s',
+              );
+
+              final List<dynamic> invPsData = await fetchAllPages(
+                'telemetry_inv_ps',
+                'created_at, solar1_input_power, solar2_input_power, ac_in_total_active_power, ac_out_total_active_power, ac_out_power_percentage',
+              );
+
+              final Map<String, _DiagDeviceMap> combined = {};
+
+              void mergeData(List<dynamic> rows) {
+                for (final dynamic rawRow in rows) {
+                  final _DiagDeviceMap row = _DiagDeviceMap.from(rawRow as Map);
+                  final String timeStr = row['created_at'].toString();
+                  if (timeStr.length >= 16) {
+                    final String key = timeStr.substring(0, 16);
+                    combined.putIfAbsent(
+                      key,
+                      () => {'created_at': timeStr},
+                    );
+                    combined[key]!.addAll(row);
+                  }
+                }
+              }
+
+              mergeData(testData);
+              mergeData(invPsData);
+
+              if (!dialogContext.mounted || !context.mounted) return;
+
+              if (combined.isEmpty) {
+                ScaffoldMessenger.of(context)
+                  ..clearSnackBars()
+                  ..showSnackBar(
+                    const SnackBar(
+                      content: Text('該日期區間查無任何運作紀錄'),
+                      backgroundColor: Colors.orange,
+                    ),
+                  );
+                setDialogState(() => isDownloading = false);
+                return;
+              }
+
+              const List<String> headers = [
+                '時間',
+                '電池電壓(V)',
+                '電池容量(%)',
+                '電池電流(A)',
+                'L1市電電壓(V)',
+                'L2市電電壓(V)',
+                '市電頻率(Hz)',
+                'L1輸出電壓(V)',
+                'L2輸出電壓(V)',
+                'PV1輸入功率(W)',
+                'PV2輸入功率(W)',
+                '市電總輸入功率(W)',
+                '總輸出功率(W)',
+                '負載量(%)',
+              ];
+
+              final List<String> csvRows = [headers.join(',')];
+              final List<String> sortedKeys = combined.keys.toList()..sort();
+              final Map<String, String> lastValues = {};
+
+              for (final String key in sortedKeys) {
+                final _DiagDeviceMap row = combined[key]!;
+
+                String getValue(String colName) {
+                  if (row[colName] != null &&
+                      row[colName].toString().isNotEmpty) {
+                    lastValues[colName] = row[colName].toString();
+                  }
+                  return lastValues[colName] ?? '';
+                }
+
+                final String formattedTime = key.replaceAll('T', ' ');
+                csvRows.add(
+                  [
+                    formattedTime,
+                    getValue('battery_voltage'),
+                    getValue('battery_capacity'),
+                    getValue('battery_current'),
+                    getValue('ac_in_v_r'),
+                    getValue('ac_in_v_s'),
+                    getValue('ac_in_freq'),
+                    getValue('ac_out_v_r'),
+                    getValue('ac_out_v_s'),
+                    getValue('solar1_input_power'),
+                    getValue('solar2_input_power'),
+                    getValue('ac_in_total_active_power'),
+                    getValue('ac_out_total_active_power'),
+                    getValue('ac_out_power_percentage'),
+                  ].join(','),
+                );
+              }
+
+              final String csvContent = '\uFEFF${csvRows.join('\n')}';
+              final List<int> bytes = utf8.encode(csvContent);
+
+              if (kIsWeb) {
+                html.AnchorElement(
+                  href: html.Url.createObjectUrlFromBlob(html.Blob([bytes])),
+                )
+                  ..setAttribute('download', 'FTESS_系統紀錄_$targetSn.csv')
+                  ..click();
+              } else {
+                final String base64Str = base64Encode(bytes);
+                final Uri url =
+                    Uri.parse('data:text/csv;charset=utf-8;base64,$base64Str');
+                try {
+                  await launchUrl(url, webOnlyWindowName: '_blank');
+                } catch (e) {
+                  debugPrint('開啟下載失敗: $e');
+                }
+              }
+
+              await logUserAction(
+                '匯出系統紀錄',
+                details:
+                    '匯出設備 $targetSn (${fmtDate(startDate)} ~ ${fmtDate(endDate)}) CSV 紀錄',
+              );
+
+              if (!dialogContext.mounted || !context.mounted) return;
+              Navigator.pop(dialogContext);
+
+              ScaffoldMessenger.of(context)
+                ..clearSnackBars()
+                ..showSnackBar(
+                  SnackBar(
+                    content: Text('✅ 設備 $targetSn 的運作紀錄已成功下載！'),
+                    backgroundColor: Colors.teal,
+                    duration: const Duration(seconds: 4),
+                  ),
+                );
+            } catch (e) {
+              if (context.mounted) {
+                ScaffoldMessenger.of(context)
+                  ..clearSnackBars()
+                  ..showSnackBar(
+                    SnackBar(
+                      content: Text('匯出失敗: $e'),
+                      backgroundColor: Colors.redAccent,
+                    ),
+                  );
+              }
+            } finally {
+              if (dialogContext.mounted) {
+                setDialogState(() => isDownloading = false);
+              }
+            }
+          }
+
+          Widget buildDateBox({
+            required String label,
+            required DateTime value,
+            required VoidCallback onTap,
+          }) {
+            return InkWell(
+              borderRadius: BorderRadius.circular(8),
+              onTap: isDownloading ? null : onTap,
+              child: Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 10,
+                ),
+                decoration: BoxDecoration(
+                  color: _kGlassInputBg.withValues(alpha: 0.85),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(
+                    color: Colors.white.withValues(alpha: 0.12),
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    const Icon(
+                      Icons.calendar_today_rounded,
+                      size: 15,
+                      color: accentPurple,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            label,
+                            style: const TextStyle(
+                              fontSize: 11,
+                              color: _kGlassMutedText,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            fmtDate(value),
+                            style: const TextStyle(
+                              fontFamily: 'Courier',
+                              fontSize: 13,
+                              fontWeight: FontWeight.bold,
+                              color: Colors.white,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          }
+
+          return _buildFrostedDarkDialog(
+            maxWidth: 480,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    const Icon(
+                      Icons.history_edu_rounded,
+                      color: accentPurple,
+                      size: 22,
+                    ),
+                    const SizedBox(width: 8),
+                    const Text(
+                      '匯出系統紀錄',
+                      style: TextStyle(
+                        fontWeight: FontWeight.bold,
+                        fontSize: 17,
+                        color: Colors.white,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 7,
+                        vertical: 2,
+                      ),
+                      decoration: BoxDecoration(
+                        color: accentTeal.withValues(alpha: 0.14),
+                        borderRadius: BorderRadius.circular(5),
+                        border: Border.all(
+                          color: accentTeal.withValues(alpha: 0.42),
+                        ),
+                      ),
+                      child: const Text(
+                        '.CSV',
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.bold,
+                          color: accentTeal,
+                        ),
+                      ),
+                    ),
+                    const Spacer(),
+                    IconButton(
+                      tooltip: '關閉',
+                      visualDensity: VisualDensity.compact,
+                      onPressed: isDownloading
+                          ? null
+                          : () => Navigator.pop(dialogContext),
+                      icon: const Icon(
+                        Icons.close_rounded,
+                        color: Colors.white54,
+                        size: 20,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 14),
+                const Text(
+                  '逆變器序號 (SN)',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.bold,
+                    color: _kGlassMutedText,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Autocomplete<String>(
+                  optionsBuilder: (TextEditingValue textEditingValue) async {
+                    final String q =
+                        textEditingValue.text.trim().toLowerCase();
+                    if (q.isEmpty) return const Iterable<String>.empty();
+
+                    if (deviceCatalog.isNotEmpty) {
+                      return deviceCatalog
+                          .where((_DiagDeviceMap d) {
+                            final String sn =
+                                (d['sn'] ?? '').toString().toLowerCase();
+                            final String name =
+                                (d['name'] ?? '').toString().toLowerCase();
+                            final String owner = (d['owner_email'] ?? '')
+                                .toString()
+                                .toLowerCase();
+                            return sn.contains(q) ||
+                                name.contains(q) ||
+                                (_isAdmin && owner.contains(q));
+                          })
+                          .take(10)
+                          .map(
+                            (_DiagDeviceMap d) => (d['sn'] ?? '').toString(),
+                          );
+                    }
+
+                    try {
+                      if (_isAdmin) {
+                        final dynamic res = await Supabase.instance.client
+                            .from('devices')
+                            .select('sn')
+                            .ilike('sn', '%$q%')
+                            .limit(10);
+                        return (res as List)
+                            .map((dynamic e) => e['sn'].toString());
+                      } else {
+                        final dynamic res = await Supabase.instance.client
+                            .rpc('get_accessible_devices');
+                        return (res as List)
+                            .map((dynamic e) => e['sn'].toString())
+                            .where(
+                              (String sn) => sn.toLowerCase().contains(q),
+                            )
+                            .take(10);
+                      }
+                    } catch (_) {
+                      return const Iterable<String>.empty();
+                    }
+                  },
+                  onSelected: (String selection) {
+                    queryEarliestDate(selection);
+                  },
+                  fieldViewBuilder: (
+                    BuildContext context,
+                    TextEditingController controller,
+                    FocusNode focusNode,
+                    VoidCallback onFieldSubmitted,
+                  ) {
+                    snController = controller;
+                    return TextField(
+                      controller: controller,
+                      focusNode: focusNode,
+                      enabled: !isDownloading,
+                      onChanged: (_) => setDialogState(() {}),
+                      onEditingComplete: () {
+                        focusNode.unfocus();
+                        queryEarliestDate(controller.text);
+                      },
+                      style: const TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                        color: Colors.white,
+                      ),
+                      cursorColor: accentPurple,
+                      decoration: _frostedInputDecoration(
+                        hintText: _isAdmin
+                            ? '輸入序號、名稱或擁有者信箱搜尋...'
+                            : '輸入或選擇逆變器序號...',
+                        accentColor: accentPurple,
+                        prefixIcon: const Icon(
+                          Icons.search_rounded,
+                          size: 18,
+                          color: accentPurple,
+                        ),
+                        suffixIcon:
+                            (!isDownloading && controller.text.isNotEmpty)
+                                ? IconButton(
+                                    icon: const Icon(
+                                      Icons.clear_rounded,
+                                      size: 15,
+                                      color: Colors.white54,
+                                    ),
+                                    onPressed: () {
+                                      controller.clear();
+                                      setDialogState(
+                                        () => earliestDataDate = null,
+                                      );
+                                    },
+                                  )
+                                : null,
+                      ),
+                    );
+                  },
+                  optionsViewBuilder: (
+                    BuildContext context,
+                    AutocompleteOnSelected<String> onSelected,
+                    Iterable<String> options,
+                  ) {
+                    return Align(
+                      alignment: Alignment.topLeft,
+                      child: Material(
+                        elevation: 10,
+                        color: const Color(0xFF18222F),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(8),
+                          side: BorderSide(
+                            color: Colors.white.withValues(alpha: 0.14),
+                          ),
+                        ),
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(
+                            maxHeight: 220,
+                            maxWidth: 436,
+                          ),
+                          child: ListView.separated(
+                            padding: EdgeInsets.zero,
+                            shrinkWrap: true,
+                            itemCount: options.length,
+                            separatorBuilder: (_, _) => Divider(
+                              height: 1,
+                              color: Colors.white.withValues(alpha: 0.08),
+                            ),
+                            itemBuilder: (BuildContext context, int index) {
+                              final String sn = options.elementAt(index);
+                              _DiagDeviceMap? meta;
+                              for (final _DiagDeviceMap d in deviceCatalog) {
+                                if (d['sn'].toString() == sn) {
+                                  meta = d;
+                                  break;
+                                }
+                              }
+                              return InkWell(
+                                hoverColor:
+                                    Colors.white.withValues(alpha: 0.06),
+                                onTap: () => onSelected(sn),
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 12,
+                                    vertical: 9,
+                                  ),
+                                  child: Row(
+                                    children: [
+                                      Text(
+                                        sn,
+                                        style: const TextStyle(
+                                          fontFamily: 'Courier',
+                                          fontWeight: FontWeight.bold,
+                                          fontSize: 12.5,
+                                          color: Colors.white,
+                                        ),
+                                      ),
+                                      if (meta != null) ...[
+                                        const SizedBox(width: 8),
+                                        Expanded(
+                                          child: Text(
+                                            _isAdmin
+                                                ? '${meta['name'] ?? ''} · ${meta['owner_email'] ?? ''}'
+                                                : (meta['name'] ?? '')
+                                                    .toString(),
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: const TextStyle(
+                                              fontSize: 11.5,
+                                              color: _kGlassMutedText,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ],
+                                  ),
+                                ),
+                              );
+                            },
+                          ),
+                        ),
+                      ),
+                    );
+                  },
+                ),
+                const SizedBox(height: 14),
+                const Text(
+                  '匯出日期區間',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.bold,
+                    color: _kGlassMutedText,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Row(
+                  children: [
+                    Expanded(
+                      child: buildDateBox(
+                        label: '起始日期',
+                        value: startDate,
+                        onTap: () async {
+                          final DateTime firstAllowed =
+                              earliestDataDate ?? DateTime(2020);
+                          final DateTime safeInitial =
+                              startDate.isBefore(firstAllowed)
+                                  ? firstAllowed
+                                  : startDate;
+                          final DateTime? picked = await pickDarkDate(
+                            ctx: context,
+                            initialDate: safeInitial,
+                            firstDate: firstAllowed,
+                            lastDate: endDate,
+                          );
+                          if (picked != null) {
+                            setDialogState(() => startDate = picked);
+                          }
+                        },
+                      ),
+                    ),
+                    const Padding(
+                      padding: EdgeInsets.symmetric(horizontal: 10),
+                      child: Icon(
+                        Icons.arrow_forward_rounded,
+                        color: Colors.white38,
+                        size: 16,
+                      ),
+                    ),
+                    Expanded(
+                      child: buildDateBox(
+                        label: '結束日期',
+                        value: endDate,
+                        onTap: () async {
+                          final DateTime? picked = await pickDarkDate(
+                            ctx: context,
+                            initialDate: endDate,
+                            firstDate: startDate,
+                            lastDate: DateTime.now(),
+                          );
+                          if (picked != null) {
+                            setDialogState(() => endDate = picked);
+                          }
+                        },
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 20),
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: SizedBox(
+                    height: 36,
+                    child: ElevatedButton.icon(
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: const Color(0xFF9333EA),
+                        padding: const EdgeInsets.symmetric(horizontal: 18),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        elevation: 0,
+                      ),
+                      onPressed: isDownloading ? null : startExport,
+                      icon: isDownloading
+                          ? const SizedBox(
+                              width: 13,
+                              height: 13,
+                              child: CircularProgressIndicator(
+                                color: Colors.white,
+                                strokeWidth: 2,
+                              ),
+                            )
+                          : const Icon(
+                              Icons.download_rounded,
+                              size: 15,
+                              color: Colors.white,
+                            ),
+                      label: Text(
+                        isDownloading ? '匯出中...' : '下載 CSV',
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontWeight: FontWeight.bold,
+                          fontSize: 12.5,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          );
+        },
       ),
     );
   }
@@ -2047,26 +5091,41 @@ class _WebAdminScreenState extends State<WebAdminScreen> {
     showDialog(
       context: context,
       barrierDismissible: false,
-      builder: (context) => RemoteDiagnosticsDialog(isAdmin: _isAdmin), 
+      barrierColor: Colors.black.withValues(alpha: 0.55),
+      builder: (BuildContext context) =>
+          RemoteDiagnosticsDialog(isAdmin: _isAdmin),
     );
   }
-  
+
   void _showDtuConnectionStatusDialog() {
     showDialog(
       context: context,
       barrierDismissible: false,
-      builder: (context) => const DtuConnectionStatusDialog(),
+      barrierColor: Colors.black.withValues(alpha: 0.55),
+      builder: (BuildContext context) => const DtuConnectionStatusDialog(),
     );
   }
-
 }
 
+// 🎯 單層 typedef 別名，徹底避免複製貼上時雙層角括號遺失
+typedef _DiagDeviceMap = Map<String, dynamic>;
+typedef _DiagDeviceList = List<_DiagDeviceMap>;
+typedef _DiagQuickCmd = Map<String, Object>;
+typedef _DiagMqttMsg = MqttReceivedMessage<MqttMessage?>;
+typedef _DiagMqttMsgList = List<_DiagMqttMsg>;
+typedef _DiagMqttSub = StreamSubscription<_DiagMqttMsgList>;
+typedef _DiagAuthSub = StreamSubscription<AuthState>;
+
+// ─────────────────────────────────────────────────────────
+// 7. 遠端偵錯（深色毛玻璃版）
+// ─────────────────────────────────────────────────────────
 class RemoteDiagnosticsDialog extends StatefulWidget {
   final bool isAdmin;
   const RemoteDiagnosticsDialog({super.key, required this.isAdmin});
 
   @override
-  State<RemoteDiagnosticsDialog> createState() => _RemoteDiagnosticsDialogState();
+  State<RemoteDiagnosticsDialog> createState() =>
+      _RemoteDiagnosticsDialogState();
 }
 
 class _RemoteDiagnosticsDialogState extends State<RemoteDiagnosticsDialog> {
@@ -2076,56 +5135,221 @@ class _RemoteDiagnosticsDialogState extends State<RemoteDiagnosticsDialog> {
 
   String _selectedFormat = 'Plaintext';
   String? _connectedSn;
+  String? _lastSessionSn;
   bool _isConnecting = false;
   bool _isConnected = false;
   bool _isSending = false;
+  bool _isWaitingReply = false;
+  String? _pendingCmdLabel;
+  Timer? _replyTimeoutTimer;
+  bool _isClosingOnSignOut = false;
 
   bool _filterRoutine = true;
   DateTime? _lastManualSendTime;
 
+  static const int _kReplyTimeoutSeconds = 6;
+  static const Color _kDiagTeal = Color(0xFF2DD4BF);
+
+  _DiagDeviceList _deviceCatalog = [];
+  _DiagDeviceMap? _selectedDeviceInfo;
+  bool _isLoadingDeviceInfo = false;
+
   final List<String> _terminalLines = [];
   MqttClient? _mqttClient;
-
-  StreamSubscription<AuthState>? _authStateSubscription;
+  _DiagMqttSub? _mqttSubscription;
+  _DiagAuthSub? _authStateSubscription;
 
   static const String _lastCmdPrefsKey = 'remote_diag_last_command';
   static const String _lastFmtPrefsKey = 'remote_diag_last_format';
 
-  // 🎯 常用偵錯指令清單 (自動推斷型別，避免角括號在複製時遺失)
-  static const _quickCommands = [
-    {'label': '韌體版本 (VFWT)', 'cmd': '^P005VFWT', 'sendImmediately': true},
-    {'label': '一般數據 (GS)', 'cmd': '^P003GS', 'sendImmediately': true},
-    {'label': '功率狀態 (PS)', 'cmd': '^P003PS', 'sendImmediately': true},
-    {'label': '電池設定 (BATS)', 'cmd': '^P005BATS', 'sendImmediately': true},
-    {'label': '警告狀態 (WS)', 'cmd': '^P003WS', 'sendImmediately': true},
-    {'label': '故障告警 (CFS)', 'cmd': '^P004CFS', 'sendImmediately': true},
-    {'label': '查詢內部狀態 (INGS)', 'cmd': '^P005INGS', 'sendImmediately': true},
+  static const List<_DiagQuickCmd> _quickCommands = [
+    {'label': '韌體 VFWT', 'cmd': '^P005VFWT', 'sendImmediately': true},
+    {'label': '一般 GS', 'cmd': '^P003GS', 'sendImmediately': true},
+    {'label': '功率 PS', 'cmd': '^P003PS', 'sendImmediately': true},
+    {'label': '電池 BATS', 'cmd': '^P005BATS', 'sendImmediately': true},
+    {'label': '警告 WS', 'cmd': '^P003WS', 'sendImmediately': true},
+    {'label': '故障 CFS', 'cmd': '^P004CFS', 'sendImmediately': true},
+    {'label': '內部 INGS', 'cmd': '^P005INGS', 'sendImmediately': true},
+    {'label': '旗標 FLAG', 'cmd': '^P005FLAG', 'sendImmediately': true},
+    {'label': '時間 T', 'cmd': '^P002T', 'sendImmediately': true},
   ];
 
   @override
   void initState() {
     super.initState();
-    _appendToTerminal('[系統] 等待輸入逆變器序號並建立連線...');
+    _appendToTerminal('[系統] 請輸入或選擇逆變器序號以建立連線...');
     _loadLastCommand();
+    _preloadDeviceCatalog();
 
-    _authStateSubscription = Supabase.instance.client.auth.onAuthStateChange.listen((data) {
-      if (data.event == AuthChangeEvent.signedOut) {
-        _mqttClient?.disconnect();
-        if (mounted) {
-          Navigator.of(context).pop();
-        }
+    _authStateSubscription =
+        Supabase.instance.client.auth.onAuthStateChange.listen((AuthState data) {
+      if (data.event == AuthChangeEvent.signedOut || data.session == null) {
+        _closeOnSessionExpired();
       }
     });
   }
 
+  void _cancelReplyTimeout({bool updateUi = true}) {
+    _replyTimeoutTimer?.cancel();
+    _replyTimeoutTimer = null;
+    _pendingCmdLabel = null;
+    if (updateUi && _isWaitingReply && mounted) {
+      setState(() => _isWaitingReply = false);
+    } else {
+      _isWaitingReply = false;
+    }
+  }
+
+  void _startReplyTimeout(String sentCmd) {
+    _replyTimeoutTimer?.cancel();
+    _pendingCmdLabel = sentCmd;
+    setState(() => _isWaitingReply = true);
+
+    _replyTimeoutTimer = Timer(
+      const Duration(seconds: _kReplyTimeoutSeconds),
+      () {
+        if (!mounted || !_isWaitingReply) return;
+        final bool isKnownOffline =
+            _selectedDeviceInfo != null &&
+            _selectedDeviceInfo!['is_online'] != true;
+        final String hint = isKnownOffline
+            ? '該設備目前為「離線」狀態，現場 DTU 未連上雲端'
+            : '請確認現場 DTU 網路或逆變器 RS232 排線是否正常';
+
+        setState(() {
+          _isWaitingReply = false;
+          _pendingCmdLabel = null;
+        });
+        _appendToTerminal(
+          '[逾時] ⏱ 超過 $_kReplyTimeoutSeconds 秒未收到「$sentCmd」回應（$hint）',
+        );
+      },
+    );
+  }
+
+  void _closeOnSessionExpired() {
+    if (_isClosingOnSignOut || !mounted) return;
+    _isClosingOnSignOut = true;
+    _cancelReplyTimeout(updateUi: false);
+    _safeDisconnectMqtt(logMessage: false);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final NavigatorState rootNav = Navigator.of(context, rootNavigator: true);
+      if (rootNav.canPop()) {
+        rootNav.pop();
+      }
+    });
+  }
+
+  Future<void> _preloadDeviceCatalog() async {
+    try {
+      final SupabaseClient supabase = Supabase.instance.client;
+      final dynamic res = widget.isAdmin
+          ? await supabase.rpc('get_all_devices_admin')
+          : await supabase.rpc('get_accessible_devices');
+
+      if (!mounted || res is! List) return;
+      final String currentEmail = supabase.auth.currentUser?.email ?? '--';
+
+      final _DiagDeviceList list = res
+          .map((dynamic raw) {
+            final _DiagDeviceMap m = _DiagDeviceMap.from(raw as Map);
+            return {
+              'sn': (m['sn'] ?? '').toString(),
+              'name': (m['name'] ?? '未命名設備').toString(),
+              'owner_email':
+                  (m['owner_email'] ?? m['user_email'] ?? currentEmail)
+                      .toString(),
+              'is_online': m['is_online'] == true,
+            };
+          })
+          .where((_DiagDeviceMap m) => (m['sn'] as String).isNotEmpty)
+          .toList();
+
+      setState(() {
+        _deviceCatalog = list;
+      });
+    } catch (e) {
+      debugPrint('預載遠端偵錯設備清單失敗: $e');
+    }
+  }
+
+  Future<_DiagDeviceMap?> _resolveDeviceInfo(String sn) async {
+    final String target = sn.trim();
+    if (target.isEmpty) {
+      if (_selectedDeviceInfo != null && mounted) {
+        setState(() => _selectedDeviceInfo = null);
+      }
+      return null;
+    }
+
+    for (final _DiagDeviceMap item in _deviceCatalog) {
+      if ((item['sn'] as String).toLowerCase() == target.toLowerCase()) {
+        if (mounted) setState(() => _selectedDeviceInfo = item);
+        return item;
+      }
+    }
+
+    if (mounted) setState(() => _isLoadingDeviceInfo = true);
+    try {
+      final SupabaseClient supabase = Supabase.instance.client;
+      final _DiagDeviceMap? dev = await supabase
+          .from('devices')
+          .select('sn, name, user_id, is_online')
+          .eq('sn', target)
+          .maybeSingle();
+
+      if (!mounted) return null;
+      if (dev == null) {
+        setState(() {
+          _selectedDeviceInfo = null;
+          _isLoadingDeviceInfo = false;
+        });
+        return null;
+      }
+
+      String ownerEmail = '--';
+      final String uid = (dev['user_id'] ?? '').toString();
+      if (uid.isNotEmpty) {
+        try {
+          final _DiagDeviceMap? prof = await supabase
+              .from('profiles')
+              .select('email')
+              .eq('id', uid)
+              .maybeSingle();
+          ownerEmail = (prof?['email'] ?? '--').toString();
+        } catch (_) {}
+      }
+
+      final _DiagDeviceMap resolved = {
+        'sn': (dev['sn'] ?? target).toString(),
+        'name': (dev['name'] ?? '未命名設備').toString(),
+        'owner_email': ownerEmail,
+        'is_online': dev['is_online'] == true,
+      };
+
+      if (mounted) {
+        setState(() {
+          _selectedDeviceInfo = resolved;
+          _isLoadingDeviceInfo = false;
+        });
+      }
+      return resolved;
+    } catch (_) {
+      if (mounted) setState(() => _isLoadingDeviceInfo = false);
+      return null;
+    }
+  }
+
   Future<void> _loadLastCommand() async {
     try {
-      final prefs = await SharedPreferences.getInstance();
-      final savedCmd = prefs.getString(_lastCmdPrefsKey);
-      final savedFmt = prefs.getString(_lastFmtPrefsKey);
+      final SharedPreferences prefs = await SharedPreferences.getInstance();
+      final String? savedCmd = prefs.getString(_lastCmdPrefsKey);
+      final String? savedFmt = prefs.getString(_lastFmtPrefsKey);
       if (!mounted) return;
       setState(() {
-        if (savedFmt != null && (savedFmt == 'Plaintext' || savedFmt == 'Hex')) {
+        if (savedFmt != null &&
+            (savedFmt == 'Plaintext' || savedFmt == 'Hex')) {
           _selectedFormat = savedFmt;
         }
         if (savedCmd != null && savedCmd.isNotEmpty) {
@@ -2137,44 +5361,89 @@ class _RemoteDiagnosticsDialogState extends State<RemoteDiagnosticsDialog> {
     }
   }
 
+  void _safeDisconnectMqtt({bool logMessage = false}) {
+    _cancelReplyTimeout(updateUi: false);
+    _mqttSubscription?.cancel();
+    _mqttSubscription = null;
+
+    final MqttClient? oldClient = _mqttClient;
+    _mqttClient = null;
+    if (mounted) {
+      setState(() {
+        _isConnected = false;
+        _isConnecting = false;
+        _isWaitingReply = false;
+      });
+    } else {
+      _isConnected = false;
+      _isConnecting = false;
+    }
+
+    try {
+      oldClient?.onDisconnected = null;
+      oldClient?.disconnect();
+    } catch (_) {}
+
+    if (logMessage && mounted) {
+      _appendToTerminal('[系統] 🛑 已中斷連線');
+    }
+  }
+
   @override
   void dispose() {
+    _replyTimeoutTimer?.cancel();
     _authStateSubscription?.cancel();
+    _mqttSubscription?.cancel();
     _commandController.dispose();
     _scrollController.dispose();
-    _mqttClient?.disconnect();
+    try {
+      _mqttClient?.onDisconnected = null;
+      _mqttClient?.disconnect();
+    } catch (_) {}
     super.dispose();
   }
 
   void _appendToTerminal(String message) {
     if (!mounted) return;
-    final now = DateTime.now();
-    final timestamp = '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')} '
-                      '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}:${now.second.toString().padLeft(2, '0')}';
+    final DateTime now = DateTime.now();
+    final String timestamp =
+        '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}:${now.second.toString().padLeft(2, '0')}';
     setState(() {
-      _terminalLines.add('$timestamp $message');
+      _terminalLines.add('$timestamp  $message');
     });
-    Future.delayed(const Duration(milliseconds: 100), () {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
       if (_scrollController.hasClients) {
         _scrollController.animateTo(
           _scrollController.position.maxScrollExtent,
-          duration: const Duration(milliseconds: 300),
+          duration: const Duration(milliseconds: 200),
           curve: Curves.easeOut,
         );
       }
     });
   }
 
-  Future<void> _connectToMqtt(String targetSn) async {
+  Future<void> _connectToMqtt(String rawSn) async {
+    final String targetSn = rawSn.trim();
     if (targetSn.isEmpty) {
       _appendToTerminal('[系統] ⚠️ 請先輸入逆變器序號');
       return;
     }
 
+    _safeDisconnectMqtt(logMessage: false);
+
+    if (_lastSessionSn != null && _lastSessionSn != targetSn && mounted) {
+      setState(() => _terminalLines.clear());
+    }
+    _lastSessionSn = targetSn;
+
+    final _DiagDeviceMap? devInfo = await _resolveDeviceInfo(targetSn);
+
     if (!widget.isAdmin) {
       try {
-        final check = await Supabase.instance.client.rpc('get_accessible_devices');
-        final allowedSns = (check as List).map((e) => e['sn'].toString()).toList();
+        final dynamic check =
+            await Supabase.instance.client.rpc('get_accessible_devices');
+        final List<String> allowedSns =
+            (check as List).map((dynamic e) => e['sn'].toString()).toList();
         if (!allowedSns.contains(targetSn)) {
           _appendToTerminal('[系統] ❌ 權限不足，無法連線至非您擁有的設備');
           return;
@@ -2185,59 +5454,83 @@ class _RemoteDiagnosticsDialogState extends State<RemoteDiagnosticsDialog> {
       }
     }
 
-    if (_isConnected) {
-      _mqttClient?.disconnect();
-      setState(() => _isConnected = false);
-    }
-
     setState(() {
       _isConnecting = true;
       _connectedSn = targetSn;
     });
 
-    _appendToTerminal('[系統] 正在與設備「$targetSn」建立連線中...');
+    _appendToTerminal('[系統] 正在建立「$targetSn」連線...');
 
-    final clientId = 'flutter_admin_${DateTime.now().millisecondsSinceEpoch}';
+    final String clientId =
+        'flutter_admin_${DateTime.now().millisecondsSinceEpoch}';
+    final MqttClient client = getMqttClient(clientId);
+    client.logging(on: false);
+    client.keepAlivePeriod = 60;
 
-    _mqttClient = getMqttClient(clientId);
+    client.onDisconnected = () {
+      if (!mounted || _isClosingOnSignOut) return;
+      _cancelReplyTimeout(updateUi: false);
+      if (_isConnected) {
+        setState(() {
+          _isConnected = false;
+          _isConnecting = false;
+          _isWaitingReply = false;
+        });
+        _appendToTerminal('[系統] ⚠️ MQTT Broker 連線已中斷');
+      }
+    };
 
-    _mqttClient!.logging(on: false);
-    _mqttClient!.keepAlivePeriod = 60;
-
-    final connMessage = MqttConnectMessage()
+    client.connectionMessage = MqttConnectMessage()
         .authenticateAs('FTESS', '84268760')
         .withClientIdentifier(clientId)
         .startClean();
-    _mqttClient!.connectionMessage = connMessage;
+
+    _mqttClient = client;
 
     try {
-      await _mqttClient!.connect();
-      if (_mqttClient!.connectionStatus!.state == MqttConnectionState.connected) {
-        final topic = 'inverter/telemetry/$targetSn';
-        _mqttClient!.subscribe(topic, MqttQos.atMostOnce);
+      await client.connect();
+      if (!mounted || _isClosingOnSignOut) {
+        client.disconnect();
+        return;
+      }
+
+      if (client.connectionStatus?.state == MqttConnectionState.connected) {
+        final String topic = 'inverter/telemetry/$targetSn';
+        client.subscribe(topic, MqttQos.atMostOnce);
 
         setState(() {
           _isConnected = true;
           _isConnecting = false;
         });
-        _appendToTerminal('[系統] ✅ 已成功連線至設備「$targetSn」');
+        _appendToTerminal('[系統] ✅ 已訂閱「$targetSn」回傳通道');
 
-        _mqttClient!.updates!.listen((List<MqttReceivedMessage<MqttMessage?>>? c) {
-          final recMess = c![0].payload as MqttPublishMessage;
-          final payloadString = String.fromCharCodes(recMess.payload.message);
+        if (devInfo != null && devInfo['is_online'] != true) {
+          _appendToTerminal(
+            '[提示] ⚠️ 該設備目前狀態為「離線」，若現場未通電連網，發送指令將於 $_kReplyTimeoutSeconds 秒後逾時',
+          );
+        }
 
-          bool isRoutine = payloadString.startsWith('^D107') ||
-                           payloadString.startsWith('^D050') ||
-                           payloadString.startsWith('^D119') ||
-                           payloadString.startsWith('^D092') ||
-                           payloadString.startsWith('^D102') ||
-                           payloadString.startsWith('^D008') ||
-                           payloadString.startsWith('^D037');
+        _mqttSubscription =
+            client.updates?.listen((_DiagMqttMsgList? messages) {
+          if (!mounted || messages == null || messages.isEmpty) return;
+          final MqttPublishMessage recMess =
+              messages[0].payload as MqttPublishMessage;
+          final String payloadString =
+              String.fromCharCodes(recMess.payload.message);
 
-          bool isInGracePeriod = false;
-          if (_lastManualSendTime != null) {
-            final diff = DateTime.now().difference(_lastManualSendTime!);
-            if (diff.inMilliseconds < 2500) {
+          final bool isRoutine = payloadString.startsWith('^D107') ||
+              payloadString.startsWith('^D050') ||
+              payloadString.startsWith('^D119') ||
+              payloadString.startsWith('^D092') ||
+              payloadString.startsWith('^D102') ||
+              payloadString.startsWith('^D008') ||
+              payloadString.startsWith('^D037');
+
+          bool isInGracePeriod = _isWaitingReply;
+          if (!isInGracePeriod && _lastManualSendTime != null) {
+            final Duration diff =
+                DateTime.now().difference(_lastManualSendTime!);
+            if (diff.inMilliseconds < 3500) {
               isInGracePeriod = true;
             }
           }
@@ -2246,75 +5539,92 @@ class _RemoteDiagnosticsDialogState extends State<RemoteDiagnosticsDialog> {
             return;
           }
 
-          String prefix = (isRoutine && !isInGracePeriod) ? '[輪詢數據]' : '[指令回覆訊息]';
+          final bool wasWaiting = _isWaitingReply;
+          if (wasWaiting) {
+            _cancelReplyTimeout(updateUi: true);
+          }
+
+          if (_selectedDeviceInfo != null &&
+              _selectedDeviceInfo!['is_online'] != true) {
+            setState(() {
+              _selectedDeviceInfo = {
+                ..._selectedDeviceInfo!,
+                'is_online': true,
+              };
+            });
+          }
+
+          final String prefix =
+              (!wasWaiting && isRoutine && !isInGracePeriod) ? '[輪詢]' : '[回覆]';
           _appendToTerminal('$prefix $payloadString');
         });
+      } else {
+        _safeDisconnectMqtt(logMessage: false);
+        _appendToTerminal('[系統] ❌ Broker 拒絕連線');
       }
     } catch (e) {
-      _mqttClient?.disconnect();
-      setState(() {
-        _isConnecting = false;
-        _isConnected = false;
-      });
-      _appendToTerminal('[系統] ❌ 設備連線失敗: $e');
+      _safeDisconnectMqtt(logMessage: false);
+      _appendToTerminal('[系統] ❌ 連線失敗: $e');
     }
   }
 
   Future<void> _sendCommand() async {
-    if (!_isConnected || _connectedSn == null) {
-      _appendToTerminal('[系統] ⚠ 請先連線至逆變器，才能發送指令');
+    if (!_isConnected || _connectedSn == null || _mqttClient == null) {
+      _appendToTerminal('[系統] ⚠️ 請先連線至逆變器後再發送指令');
       return;
     }
+    if (_isSending || _isWaitingReply) return;
 
-    String cmd = _commandController.text.trim();
+    final String cmd = _commandController.text.trim();
     if (cmd.isEmpty) return;
 
-    final builder = MqttClientPayloadBuilder();
+    final MqttClientPayloadBuilder builder = MqttClientPayloadBuilder();
 
     if (_selectedFormat == 'Hex') {
       try {
-        String cleanHex = cmd.replaceAll(RegExp(r'\s+'), '');
-        if (cleanHex.length % 2 != 0) throw Exception('Hex 長度錯誤');
+        final String cleanHex = cmd.replaceAll(RegExp(r'\s+'), '');
+        if (cleanHex.length % 2 != 0) throw Exception('Hex 長度需為偶數');
 
-        List<int> bytes = [];
+        final List<int> bytes = [];
         for (int i = 0; i < cleanHex.length; i += 2) {
           bytes.add(int.parse(cleanHex.substring(i, i + 2), radix: 16));
         }
-        String hexString = String.fromCharCodes(bytes);
-        builder.addString(hexString);
+        builder.addString(String.fromCharCodes(bytes));
       } catch (e) {
-        _appendToTerminal('[系統] ❌ Hex 格式解析失敗，請確認內容是否為十六進位');
+        _appendToTerminal('[系統] ❌ Hex 格式錯誤，請確認為有效十六進位字元');
         return;
       }
     } else {
       String parsedCmd = cmd.replaceAll('<cr>', '\r').replaceAll('\\r', '\r');
-
       if (!parsedCmd.endsWith('\r')) {
         parsedCmd += '\r';
       }
-
-      List<int> bytes = utf8.encode(parsedCmd);
-      String safePayload = String.fromCharCodes(bytes);
-      builder.addString(safePayload);
+      final List<int> bytes = utf8.encode(parsedCmd);
+      builder.addString(String.fromCharCodes(bytes));
     }
 
-    _appendToTerminal('[發送指令] $cmd');
+    _appendToTerminal('[發送] $cmd');
     setState(() {
       _isSending = true;
       _lastManualSendTime = DateTime.now();
     });
 
     try {
-      final commandTopic = 'inverter/command/$_connectedSn';
-      _mqttClient!.publishMessage(commandTopic, MqttQos.atMostOnce, builder.payload!);
+      final String commandTopic = 'inverter/command/$_connectedSn';
+      _mqttClient!.publishMessage(
+        commandTopic,
+        MqttQos.atMostOnce,
+        builder.payload!,
+      );
 
-      _appendToTerminal('[系統] 📡 指令已發送，等待設備回傳...');
+      _startReplyTimeout(cmd);
 
-      final prefs = await SharedPreferences.getInstance();
+      final SharedPreferences prefs = await SharedPreferences.getInstance();
       await prefs.setString(_lastCmdPrefsKey, cmd);
       await prefs.setString(_lastFmtPrefsKey, _selectedFormat);
     } catch (e) {
-      _appendToTerminal('[系統] ❌ 指令發送失敗: $e');
+      _cancelReplyTimeout(updateUi: true);
+      _appendToTerminal('[系統] ❌ 發送失敗: $e');
     } finally {
       if (mounted) {
         setState(() => _isSending = false);
@@ -2331,307 +5641,783 @@ class _RemoteDiagnosticsDialogState extends State<RemoteDiagnosticsDialog> {
       );
     });
 
-    if (_isConnected && !_isSending && sendImmediately) {
+    if (_isConnected && !_isSending && !_isWaitingReply && sendImmediately) {
       _sendCommand();
     }
   }
 
-  @override
-  Widget build(BuildContext context) {
-    return AlertDialog(
-      backgroundColor: Colors.white,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-      title: const Row(
+  Widget _buildDeviceMetaStrip() {
+    if (_isLoadingDeviceInfo) {
+      return const Padding(
+        padding: EdgeInsets.only(top: 6, left: 4),
+        child: Row(
+          children: [
+            SizedBox(
+              width: 11,
+              height: 11,
+              child: CircularProgressIndicator(
+                strokeWidth: 1.6,
+                color: _kDiagTeal,
+              ),
+            ),
+            SizedBox(width: 6),
+            Text(
+              '查詢設備資訊中...',
+              style: TextStyle(fontSize: 11.5, color: _kGlassMutedText),
+            ),
+          ],
+        ),
+      );
+    }
+
+    final _DiagDeviceMap? info = _selectedDeviceInfo;
+    if (info == null) return const SizedBox.shrink();
+
+    final String devName = (info['name'] ?? '未命名設備').toString();
+    final String ownerEmail = (info['owner_email'] ?? '--').toString();
+    final bool dbOnline = info['is_online'] == true;
+
+    return Padding(
+      padding: const EdgeInsets.only(top: 7, left: 4, right: 4),
+      child: Row(
         children: [
-          Icon(Icons.terminal_rounded, color: Colors.teal, size: 28),
-          SizedBox(width: 8),
-          Text('遠端偵錯控制台', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
+          Tooltip(
+            message: dbOnline ? '設備在線' : '設備目前離線',
+            child: Container(
+              width: 7.5,
+              height: 7.5,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: dbOnline ? _kDiagTeal : const Color(0xFFFBBF24),
+              ),
+            ),
+          ),
+          const SizedBox(width: 7),
+          Flexible(
+            child: SelectableText(
+              devName,
+              maxLines: 1,
+              style: const TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w700,
+                color: Colors.white,
+              ),
+            ),
+          ),
+          const Padding(
+            padding: EdgeInsets.symmetric(horizontal: 8),
+            child: Text(
+              '·',
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.bold,
+                color: Colors.white38,
+              ),
+            ),
+          ),
+          const Icon(
+            Icons.person_outline_rounded,
+            size: 13.5,
+            color: _kGlassMutedText,
+          ),
+          const SizedBox(width: 3),
+          Flexible(
+            child: SelectableText(
+              ownerEmail,
+              maxLines: 1,
+              style: const TextStyle(
+                fontSize: 12,
+                color: _kGlassMutedText,
+              ),
+            ),
+          ),
+          if (!dbOnline) ...[
+            const SizedBox(width: 8),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+              decoration: BoxDecoration(
+                color: const Color(0xFFFBBF24).withValues(alpha: 0.14),
+                borderRadius: BorderRadius.circular(4),
+                border: Border.all(
+                  color: const Color(0xFFFBBF24).withValues(alpha: 0.40),
+                ),
+              ),
+              child: const Text(
+                '離線',
+                style: TextStyle(
+                  fontSize: 10.5,
+                  fontWeight: FontWeight.bold,
+                  color: Color(0xFFFBBF24),
+                ),
+              ),
+            ),
+          ],
         ],
       ),
-      content: SizedBox(
-        width: 650,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Expanded(
-                  flex: 3,
-                  child: Autocomplete<String>(
-                    optionsBuilder: (TextEditingValue textEditingValue) async {
-                      if (textEditingValue.text.isEmpty) return const Iterable<String>.empty();
-                      try {
-                        if (widget.isAdmin) {
-                          final res = await Supabase.instance.client
-                              .from('devices')
-                              .select('sn')
-                              .ilike('sn', '%${textEditingValue.text}%')
-                              .limit(10);
-                          return (res as List).map((e) => e['sn'].toString());
-                        } else {
-                          final res = await Supabase.instance.client.rpc('get_accessible_devices');
-                          return (res as List)
-                              .map((e) => e['sn'].toString())
-                              .where((sn) => sn.toLowerCase().contains(textEditingValue.text.toLowerCase()))
-                              .take(10);
-                        }
-                      } catch (e) {
-                        return const Iterable<String>.empty();
-                      }
-                    },
-                    onSelected: (String selection) {
-                      _connectToMqtt(selection);
-                    },
-                    fieldViewBuilder: (context, controller, focusNode, onFieldSubmitted) {
-                      _snController = controller;
-                      return TextField(
-                        controller: controller,
-                        focusNode: focusNode,
-                        enabled: !_isConnected && !_isConnecting,
-                        decoration: InputDecoration(
-                          labelText: '逆變器序號 (SN)',
-                          hintText: '輸入並選擇以連線...',
-                          isDense: true,
-                          border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
-                          focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: const BorderSide(color: Colors.teal, width: 2)),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final bool isBusyWaiting = _isSending || _isWaitingReply;
+
+    return _buildFrostedDarkDialog(
+      maxWidth: 680,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              const Icon(
+                Icons.terminal_rounded,
+                color: _kDiagTeal,
+                size: 22,
+              ),
+              const SizedBox(width: 8),
+              const Text(
+                '遠端偵錯',
+                style: TextStyle(
+                  fontWeight: FontWeight.bold,
+                  fontSize: 17,
+                  color: Colors.white,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 8,
+                  vertical: 3,
+                ),
+                decoration: BoxDecoration(
+                  color: _isWaitingReply
+                      ? const Color(0xFFFBBF24).withValues(alpha: 0.16)
+                      : (_isConnected
+                          ? _kDiagTeal.withValues(alpha: 0.14)
+                          : _kGlassSurfaceBg),
+                  borderRadius: BorderRadius.circular(6),
+                  border: Border.all(
+                    color: _isWaitingReply
+                        ? const Color(0xFFFBBF24).withValues(alpha: 0.50)
+                        : (_isConnected
+                            ? _kDiagTeal.withValues(alpha: 0.45)
+                            : Colors.white.withValues(alpha: 0.14)),
+                  ),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (_isWaitingReply)
+                      const Padding(
+                        padding: EdgeInsets.only(right: 5),
+                        child: SizedBox(
+                          width: 10,
+                          height: 10,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 1.8,
+                            color: Color(0xFFFBBF24),
+                          ),
                         ),
-                        onSubmitted: (val) => _connectToMqtt(val),
-                      );
-                    },
-                    optionsViewBuilder: (context, onSelected, options) {
-                      return Align(
-                        alignment: Alignment.topLeft,
-                        child: Material(
-                          elevation: 4,
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                          child: ConstrainedBox(
-                            constraints: const BoxConstraints(maxHeight: 200, maxWidth: 300),
-                            child: ListView.builder(
-                              padding: EdgeInsets.zero,
-                              shrinkWrap: true,
-                              itemCount: options.length,
-                              itemBuilder: (context, index) {
-                                final option = options.elementAt(index);
-                                return InkWell(
-                                  onTap: () => onSelected(option),
-                                  child: Padding(
-                                    padding: const EdgeInsets.all(16.0),
-                                    child: Text(option, style: const TextStyle(fontWeight: FontWeight.bold)),
-                                  ),
-                                );
-                              },
+                      )
+                    else
+                      Padding(
+                        padding: const EdgeInsets.only(right: 5),
+                        child: Container(
+                          width: 6.5,
+                          height: 6.5,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: _isConnected ? _kDiagTeal : Colors.white38,
+                          ),
+                        ),
+                      ),
+                    Text(
+                      _isWaitingReply
+                          ? '等待設備回應 (${_pendingCmdLabel ?? ""})...'
+                          : (_isConnected
+                              ? '監聽中 $_connectedSn'
+                              : (_isConnecting ? '連線中...' : '未連線')),
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.bold,
+                        color: _isWaitingReply
+                            ? const Color(0xFFFBBF24)
+                            : (_isConnected ? _kDiagTeal : _kGlassMutedText),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const Spacer(),
+              IconButton(
+                tooltip: '關閉',
+                visualDensity: VisualDensity.compact,
+                onPressed: () => Navigator.pop(context),
+                icon: const Icon(
+                  Icons.close_rounded,
+                  color: Colors.white54,
+                  size: 20,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          Row(
+            children: [
+              Expanded(
+                child: Autocomplete<String>(
+                  optionsBuilder: (TextEditingValue textEditingValue) async {
+                    final String q =
+                        textEditingValue.text.trim().toLowerCase();
+                    if (q.isEmpty) return const Iterable<String>.empty();
+
+                    if (_deviceCatalog.isNotEmpty) {
+                      return _deviceCatalog
+                          .where((_DiagDeviceMap d) {
+                            final String sn =
+                                (d['sn'] as String).toLowerCase();
+                            final String name =
+                                (d['name'] as String).toLowerCase();
+                            final String owner =
+                                (d['owner_email'] as String).toLowerCase();
+                            return sn.contains(q) ||
+                                name.contains(q) ||
+                                owner.contains(q);
+                          })
+                          .take(10)
+                          .map((_DiagDeviceMap d) => d['sn'] as String);
+                    }
+
+                    try {
+                      if (widget.isAdmin) {
+                        final dynamic res = await Supabase.instance.client
+                            .from('devices')
+                            .select('sn')
+                            .ilike('sn', '%$q%')
+                            .limit(10);
+                        return (res as List)
+                            .map((dynamic e) => e['sn'].toString());
+                      } else {
+                        final dynamic res = await Supabase.instance.client
+                            .rpc('get_accessible_devices');
+                        return (res as List)
+                            .map((dynamic e) => e['sn'].toString())
+                            .where(
+                              (String sn) => sn.toLowerCase().contains(q),
+                            )
+                            .take(10);
+                      }
+                    } catch (_) {
+                      return const Iterable<String>.empty();
+                    }
+                  },
+                  onSelected: (String selection) {
+                    _connectToMqtt(selection);
+                  },
+                  fieldViewBuilder: (
+                    BuildContext context,
+                    TextEditingController controller,
+                    FocusNode focusNode,
+                    VoidCallback onFieldSubmitted,
+                  ) {
+                    _snController = controller;
+                    return TextField(
+                      controller: controller,
+                      focusNode: focusNode,
+                      enabled: !_isConnected && !_isConnecting,
+                      style: const TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                        color: Colors.white,
+                      ),
+                      cursorColor: _kDiagTeal,
+                      onChanged: (String val) {
+                        if (val.trim().isEmpty && _selectedDeviceInfo != null) {
+                          setState(() => _selectedDeviceInfo = null);
+                        } else {
+                          for (final _DiagDeviceMap item in _deviceCatalog) {
+                            if ((item['sn'] as String).toLowerCase() ==
+                                val.trim().toLowerCase()) {
+                              setState(() => _selectedDeviceInfo = item);
+                              break;
+                            }
+                          }
+                        }
+                      },
+                      decoration: _frostedInputDecoration(
+                        hintText: '輸入逆變器序號 (亦可用名稱或擁有者信箱搜尋)...',
+                        accentColor: _kDiagTeal,
+                        prefixIcon: const Icon(
+                          Icons.search_rounded,
+                          size: 18,
+                          color: _kDiagTeal,
+                        ),
+                        suffixIcon: (!_isConnected &&
+                                !_isConnecting &&
+                                controller.text.isNotEmpty)
+                            ? IconButton(
+                                tooltip: '清除序號',
+                                icon: const Icon(
+                                  Icons.clear_rounded,
+                                  size: 15,
+                                  color: Colors.white54,
+                                ),
+                                onPressed: () {
+                                  controller.clear();
+                                  setState(() => _selectedDeviceInfo = null);
+                                },
+                              )
+                            : null,
+                      ),
+                      onSubmitted: (String val) => _connectToMqtt(val),
+                    );
+                  },
+                  optionsViewBuilder: (
+                    BuildContext context,
+                    AutocompleteOnSelected<String> onSelected,
+                    Iterable<String> options,
+                  ) {
+                    return Align(
+                      alignment: Alignment.topLeft,
+                      child: Material(
+                        elevation: 10,
+                        color: const Color(0xFF18222F),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(8),
+                          side: BorderSide(
+                            color: Colors.white.withValues(alpha: 0.14),
+                          ),
+                        ),
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(
+                            maxHeight: 240,
+                            maxWidth: 530,
+                          ),
+                          child: ListView.separated(
+                            padding: EdgeInsets.zero,
+                            shrinkWrap: true,
+                            itemCount: options.length,
+                            separatorBuilder: (_, _) => Divider(
+                              height: 1,
+                              color: Colors.white.withValues(alpha: 0.08),
                             ),
+                            itemBuilder: (BuildContext context, int index) {
+                              final String sn = options.elementAt(index);
+                              _DiagDeviceMap? meta;
+                              for (final _DiagDeviceMap d in _deviceCatalog) {
+                                if (d['sn'] == sn) {
+                                  meta = d;
+                                  break;
+                                }
+                              }
+                              final bool online =
+                                  meta != null && meta['is_online'] == true;
+
+                              return InkWell(
+                                hoverColor:
+                                    Colors.white.withValues(alpha: 0.06),
+                                onTap: () => onSelected(sn),
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 14,
+                                    vertical: 9,
+                                  ),
+                                  child: Row(
+                                    children: [
+                                      Container(
+                                        width: 7,
+                                        height: 7,
+                                        margin: const EdgeInsets.only(right: 8),
+                                        decoration: BoxDecoration(
+                                          shape: BoxShape.circle,
+                                          color: online
+                                              ? _kDiagTeal
+                                              : Colors.white30,
+                                        ),
+                                      ),
+                                      Text(
+                                        sn,
+                                        style: const TextStyle(
+                                          fontFamily: 'Courier',
+                                          fontWeight: FontWeight.bold,
+                                          fontSize: 13,
+                                          color: Colors.white,
+                                        ),
+                                      ),
+                                      if (meta != null) ...[
+                                        const SizedBox(width: 10),
+                                        Expanded(
+                                          child: Text(
+                                            '${meta['name']}  ·  ${meta['owner_email']}',
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: const TextStyle(
+                                              fontSize: 11.5,
+                                              color: _kGlassMutedText,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ],
+                                  ),
+                                ),
+                              );
+                            },
+                          ),
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ),
+              const SizedBox(width: 10),
+              SizedBox(
+                height: 38,
+                child: ElevatedButton.icon(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: _isConnected
+                        ? Colors.redAccent
+                        : Colors.teal.shade600,
+                    padding: const EdgeInsets.symmetric(horizontal: 14),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    elevation: 0,
+                  ),
+                  onPressed: _isConnecting
+                      ? null
+                      : () {
+                          if (_isConnected) {
+                            _safeDisconnectMqtt(logMessage: true);
+                          } else {
+                            _connectToMqtt(
+                              _snController?.text.trim() ?? '',
+                            );
+                          }
+                        },
+                  icon: _isConnecting
+                      ? const SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(
+                            color: Colors.white,
+                            strokeWidth: 2,
+                          ),
+                        )
+                      : Icon(
+                          _isConnected
+                              ? Icons.link_off_rounded
+                              : Icons.link_rounded,
+                          size: 16,
+                          color: Colors.white,
+                        ),
+                  label: Text(
+                    _isConnected ? '斷開' : '連線',
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          _buildDeviceMetaStrip(),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: _commandController,
+                  enabled: _isConnected && !isBusyWaiting,
+                  onChanged: (_) => setState(() {}),
+                  style: const TextStyle(
+                    fontSize: 13,
+                    fontFamily: 'Courier',
+                    fontWeight: FontWeight.w600,
+                    color: Colors.white,
+                  ),
+                  cursorColor: _kDiagTeal,
+                  decoration: _frostedInputDecoration(
+                    hintText: _selectedFormat == 'Hex'
+                        ? '輸入 Hex 指令 (例: 5E 50 30 30 33 47 53 0D)'
+                        : '輸入指令 (例: ^P003GS)',
+                    accentColor: _kDiagTeal,
+                    suffixIcon: _commandController.text.isNotEmpty
+                        ? IconButton(
+                            tooltip: '清空指令',
+                            icon: const Icon(
+                              Icons.clear_rounded,
+                              size: 15,
+                              color: Colors.white54,
+                            ),
+                            onPressed: (!_isConnected || isBusyWaiting)
+                                ? null
+                                : () {
+                                    _commandController.clear();
+                                    setState(() {});
+                                  },
+                          )
+                        : null,
+                  ),
+                  onSubmitted: (_) => _sendCommand(),
+                ),
+              ),
+              const SizedBox(width: 8),
+              SizedBox(
+                width: 96,
+                child: DropdownButtonFormField<String>(
+                  key: ValueKey(_selectedFormat),
+                  initialValue: _selectedFormat,
+                  dropdownColor: const Color(0xFF18222F),
+                  style: const TextStyle(color: Colors.white, fontSize: 12.5),
+                  iconEnabledColor: Colors.white70,
+                  decoration: _frostedInputDecoration(
+                    hintText: '',
+                    accentColor: _kDiagTeal,
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 9,
+                    ),
+                  ),
+                  items: const [
+                    DropdownMenuItem(
+                      value: 'Plaintext',
+                      child: Text(
+                        'ASCII',
+                        style: TextStyle(fontSize: 12.5, color: Colors.white),
+                      ),
+                    ),
+                    DropdownMenuItem(
+                      value: 'Hex',
+                      child: Text(
+                        'HEX',
+                        style: TextStyle(fontSize: 12.5, color: Colors.white),
+                      ),
+                    ),
+                  ],
+                  onChanged: isBusyWaiting
+                      ? null
+                      : (String? val) {
+                          if (val != null) {
+                            setState(() => _selectedFormat = val);
+                          }
+                        },
+                ),
+              ),
+              const SizedBox(width: 8),
+              SizedBox(
+                height: 38,
+                child: ElevatedButton.icon(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: Colors.teal.shade600,
+                    disabledBackgroundColor: Colors.white10,
+                    padding: const EdgeInsets.symmetric(horizontal: 14),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    elevation: 0,
+                  ),
+                  onPressed:
+                      (isBusyWaiting || !_isConnected) ? null : _sendCommand,
+                  icon: isBusyWaiting
+                      ? const SizedBox(
+                          width: 13,
+                          height: 13,
+                          child: CircularProgressIndicator(
+                            color: Colors.white,
+                            strokeWidth: 2,
+                          ),
+                        )
+                      : const Icon(
+                          Icons.send_rounded,
+                          size: 15,
+                          color: Colors.white,
+                        ),
+                  label: Text(
+                    _isWaitingReply ? '等待中' : '發送',
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: _quickCommands.map((_DiagQuickCmd item) {
+              final String label = item['label'] as String;
+              final String cmd = item['cmd'] as String;
+              final bool autoSend = (item['sendImmediately'] as bool?) ?? true;
+              final bool active = _isConnected && !isBusyWaiting;
+
+              return Tooltip(
+                message: _isConnected ? '點擊發送 $cmd' : '點擊帶入 $cmd',
+                child: ActionChip(
+                  label: Text(
+                    label,
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w600,
+                      color: active ? _kDiagTeal : Colors.white54,
+                    ),
+                  ),
+                  backgroundColor: active
+                      ? _kDiagTeal.withValues(alpha: 0.12)
+                      : _kGlassSurfaceBg,
+                  side: BorderSide(
+                    color: active
+                        ? _kDiagTeal.withValues(alpha: 0.40)
+                        : Colors.white.withValues(alpha: 0.12),
+                  ),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 4,
+                    vertical: 0,
+                  ),
+                  visualDensity:
+                      const VisualDensity(horizontal: -2, vertical: -3),
+                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                  onPressed: isBusyWaiting
+                      ? null
+                      : () => _onTapQuickCommand(
+                            cmd,
+                            sendImmediately: autoSend,
+                          ),
+                ),
+              );
+            }).toList(),
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              const Text(
+                '通訊紀錄',
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.bold,
+                  color: _kGlassMutedText,
+                ),
+              ),
+              const Spacer(),
+              InkWell(
+                borderRadius: BorderRadius.circular(4),
+                onTap: () => setState(() => _filterRoutine = !_filterRoutine),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 4,
+                    vertical: 2,
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      SizedBox(
+                        height: 18,
+                        width: 18,
+                        child: Checkbox(
+                          value: _filterRoutine,
+                          activeColor: Colors.teal,
+                          side: const BorderSide(color: Colors.white38),
+                          visualDensity: VisualDensity.compact,
+                          onChanged: (bool? val) =>
+                              setState(() => _filterRoutine = val ?? true),
+                        ),
+                      ),
+                      const SizedBox(width: 5),
+                      const Text(
+                        '過濾背景輪詢',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: _kGlassMutedText,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              TextButton.icon(
+                style: TextButton.styleFrom(
+                  foregroundColor: _kGlassMutedText,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 4,
+                  ),
+                  minimumSize: Size.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                onPressed: () {
+                  _cancelReplyTimeout(updateUi: true);
+                  setState(() => _terminalLines.clear());
+                },
+                icon: const Icon(Icons.cleaning_services_rounded, size: 13),
+                label: const Text('清空', style: TextStyle(fontSize: 12)),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Container(
+            width: double.infinity,
+            height: 270,
+            padding: const EdgeInsets.symmetric(
+              horizontal: 12,
+              vertical: 10,
+            ),
+            decoration: BoxDecoration(
+              color: const Color(0xFF090D13),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(
+                color: Colors.white.withValues(alpha: 0.10),
+              ),
+            ),
+            child: _terminalLines.isEmpty
+                ? const Center(
+                    child: Text(
+                      '尚無通訊輸出',
+                      style: TextStyle(color: Colors.white24, fontSize: 12),
+                    ),
+                  )
+                : ListView.builder(
+                    controller: _scrollController,
+                    itemCount: _terminalLines.length,
+                    itemBuilder: (BuildContext context, int index) {
+                      final String line = _terminalLines[index];
+                      Color lineColor = const Color(0xFF4ADE80);
+                      if (line.contains('[發送]')) {
+                        lineColor = const Color(0xFF38BDF8);
+                      } else if (line.contains('[逾時]') ||
+                          line.contains('[提示]')) {
+                        lineColor = const Color(0xFFFBBF24);
+                      } else if (line.contains('❌')) {
+                        lineColor = const Color(0xFFF87171);
+                      } else if (line.contains('[系統]')) {
+                        lineColor = Colors.white70;
+                      }
+                      return Padding(
+                        padding: const EdgeInsets.only(bottom: 3.5),
+                        child: SelectableText(
+                          line,
+                          style: TextStyle(
+                            fontFamily: 'Courier',
+                            color: lineColor,
+                            fontSize: 12.5,
+                            height: 1.38,
                           ),
                         ),
                       );
                     },
                   ),
-                ),
-                const SizedBox(width: 12),
-                ElevatedButton.icon(
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: _isConnected ? Colors.redAccent : Colors.teal,
-                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                    elevation: 0,
-                  ),
-                  onPressed: _isConnecting ? null : () {
-                    if (_isConnected) {
-                      _mqttClient?.disconnect();
-                      setState(() => _isConnected = false);
-                      _appendToTerminal('[系統] 🛑 已手動中斷連線');
-                    } else {
-                      _connectToMqtt(_snController?.text.trim() ?? '');
-                    }
-                  },
-                  icon: _isConnecting
-                    ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2))
-                    : Icon(_isConnected ? Icons.link_off_rounded : Icons.link_rounded, size: 18, color: Colors.white),
-                  label: Text(_isConnected ? '斷開' : '連線', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
-                )
-              ],
-            ),
-            const SizedBox(height: 16),
-            Row(
-              children: [
-                Expanded(
-                  flex: 3,
-                  child: TextField(
-                    controller: _commandController,
-                    enabled: _isConnected,
-                    onChanged: (_) => setState(() {}),
-                    decoration: InputDecoration(
-                      labelText: '發送指令',
-                      hintText: _selectedFormat == 'Hex' ? '例如: 5E 50 30...' : '例如: ^P003WS',
-                      isDense: true,
-                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
-                      focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: const BorderSide(color: Colors.teal, width: 2)),
-                      suffixIcon: _commandController.text.isNotEmpty
-                          ? IconButton(
-                              tooltip: '清空指令',
-                              icon: const Icon(Icons.clear_rounded, size: 16, color: Colors.black38),
-                              onPressed: !_isConnected
-                                  ? null
-                                  : () {
-                                      _commandController.clear();
-                                      setState(() {});
-                                    },
-                            )
-                          : null,
-                    ),
-                    onSubmitted: (_) => _sendCommand(),
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  flex: 1,
-                  child: DropdownButtonFormField<String>(
-                    key: ValueKey(_selectedFormat),
-                    initialValue: _selectedFormat,
-                    decoration: InputDecoration(
-                      isDense: true,
-                      contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
-                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
-                    ),
-                    items: ['Plaintext', 'Hex'].map((fmt) => DropdownMenuItem(value: fmt, child: Text(fmt, style: const TextStyle(fontSize: 13)))).toList(),
-                    onChanged: (val) => setState(() => _selectedFormat = val!),
-                  ),
-                ),
-                const SizedBox(width: 12),
-                ElevatedButton.icon(
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: Colors.teal,
-                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                    elevation: 0,
-                  ),
-                  onPressed: (_isSending || !_isConnected) ? null : _sendCommand,
-                  icon: _isSending
-                    ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2))
-                    : const Icon(Icons.send_rounded, size: 18, color: Colors.white),
-                  label: const Text('發送', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
-                )
-              ],
-            ),
-
-            const SizedBox(height: 10),
-
-            // 🎯 常用指令快捷按鈕列
-            const SizedBox(height: 16), // 與上方兩列間距統一為 16
-
-            // 🎯 方案 A：採用 InputDecorator，呈現與上方欄位一致的左上角壓線標籤外框
-            InputDecorator(
-              decoration: InputDecoration(
-                labelText: '快捷指令',
-                labelStyle: const TextStyle(fontSize: 14),
-                floatingLabelBehavior: FloatingLabelBehavior.always, // 強制讓標題固定浮在左上角壓線處
-                isDense: true,
-                contentPadding: const EdgeInsets.fromLTRB(12, 16, 12, 12),
-                border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
-                enabledBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(8),
-                  borderSide: const BorderSide(color: Colors.black38, width: 1.0),
-                ),
-              ),
-              child: Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: _quickCommands.map((item) {
-                  final String label = item['label'] as String;
-                  final String cmd = item['cmd'] as String;
-                  final bool autoSend = (item['sendImmediately'] as bool?) ?? true;
-
-                  return Tooltip(
-                    message: _isConnected
-                        ? (autoSend ? '點擊立即發送 $cmd' : '點擊帶入 $cmd')
-                        : '點擊 $cmd（連線後可發送）',
-                    child: ActionChip(
-                      label: Text(
-                        label,
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                          color: _isConnected ? Colors.teal.shade800 : Colors.black54,
-                        ),
-                      ),
-                      backgroundColor: _isConnected
-                          ? Colors.teal.withValues(alpha: 0.08)
-                          : Colors.grey.shade50,
-                      side: BorderSide(
-                        color: _isConnected
-                            ? Colors.teal.withValues(alpha: 0.35)
-                            : Colors.grey.shade300,
-                      ),
-                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 0),
-                      visualDensity: const VisualDensity(horizontal: -2, vertical: -3),
-                      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
-                      onPressed: _isSending
-                          ? null
-                          : () => _onTapQuickCommand(cmd, sendImmediately: autoSend),
-                    ),
-                  );
-                }).toList(),
-              ),
-            ),
-
-            const SizedBox(height: 10),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.end,
-              children: [
-                SizedBox(
-                  height: 24,
-                  width: 24,
-                  child: Checkbox(
-                    value: _filterRoutine,
-                    activeColor: Colors.teal,
-                    onChanged: (val) => setState(() => _filterRoutine = val ?? true),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                const Text('過濾背景輪詢數據 (僅顯示手動指令回覆)', style: TextStyle(fontSize: 12, color: Colors.black54)),
-              ],
-            ),
-            const SizedBox(height: 8),
-
-            Container(
-              width: double.infinity,
-              height: 300,
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: const Color(0xFF1E1E1E),
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: Colors.black87, width: 2),
-              ),
-              child: ListView.builder(
-                controller: _scrollController,
-                itemCount: _terminalLines.length,
-                itemBuilder: (context, index) {
-                  return Padding(
-                    padding: const EdgeInsets.only(bottom: 4.0),
-                    child: SelectableText(
-                      _terminalLines[index],
-                      style: const TextStyle(
-                        fontFamily: 'Courier',
-                        color: Colors.greenAccent,
-                        fontSize: 13,
-                        height: 1.4
-                      ),
-                    ),
-                  );
-                },
-              ),
-            ),
-          ],
-        ),
+          ),
+        ],
       ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('關閉', style: TextStyle(color: Colors.grey)),
-        ),
-      ],
     );
   }
 }

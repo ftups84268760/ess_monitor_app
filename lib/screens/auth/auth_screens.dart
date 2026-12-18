@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:io';
 import 'dart:ui';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -179,24 +178,8 @@ class _LoginScreenState extends State<LoginScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _checkConnection() async {
-    if (kIsWeb) {
-      if (!_isServerConnected && mounted) {
-        setState(() => _isServerConnected = true);
-      }
-      return;
-    }
-
-    try {
-      final result = await InternetAddress.lookup('google.com');
-      if (result.isNotEmpty && result[0].rawAddress.isNotEmpty) {
-        if (!_isServerConnected && mounted) {
-          setState(() => _isServerConnected = true);
-        }
-      }
-    } on SocketException catch (_) {
-      if (_isServerConnected && mounted) {
-        setState(() => _isServerConnected = false);
-      }
+    if (!_isServerConnected && mounted) {
+      setState(() => _isServerConnected = true);
     }
   }
 
@@ -626,8 +609,8 @@ class _LoginScreenState extends State<LoginScreen> with WidgetsBindingObserver {
   Widget build(BuildContext context) {
     final bool isWideScreen = context.useWideLayout;
     final Size screenSize = MediaQuery.sizeOf(context);
-    final double rightSystemInset = MediaQuery.viewPaddingOf(context).right;
-    final Offset centerCompensation = Offset(isWideScreen && rightSystemInset == 0 ? 24.0 : 0.0, 0.0);
+    // 🎯 移除原本往右偏移 24px 的補償，讓登入頁與載入頁統一對齊螢幕正中央
+    const Offset centerCompensation = Offset.zero;
 
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: SystemUiOverlayStyle.light,

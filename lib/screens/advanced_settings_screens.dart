@@ -15,6 +15,9 @@ typedef ConnectivityList = List<ConnectivityResult>;
 typedef NullableMqttMsg = MqttMessage?;
 typedef ReceivedMqttItem = MqttReceivedMessage<NullableMqttMsg>;
 typedef MqttMsgBatch = List<ReceivedMqttItem>;
+typedef _AdminMap = Map<String, dynamic>;
+typedef _AdminMapList = List<_AdminMap>;
+typedef _AdminAuthSub = StreamSubscription<AuthState>;
 
 const Color _kBgTop = Color(0xFF0A0E14);
 const Color _kBgBottom = Color(0xFF030406);
@@ -126,7 +129,7 @@ PreferredSizeWidget _buildAdvAppBar(
 }
 
 // ==========================================
-// 1. 管理員權限設定 (AdminPromotionScreen)
+// 1. 管理員權限設定 (AdminPromotionScreen) — 嚴格限定 root 存取
 // ==========================================
 class AdminPromotionScreen extends StatefulWidget {
   const AdminPromotionScreen({super.key});
@@ -137,81 +140,233 @@ class AdminPromotionScreen extends StatefulWidget {
 
 class _AdminPromotionScreenState extends State<AdminPromotionScreen> {
   final TextEditingController _emailController = TextEditingController();
+
+  bool _isCheckingRole = true;
+  bool _isVerifiedRoot = false;
+  bool _isLoadingList = true;
   bool _isProcessing = false;
+  bool _isClosingOnSignOut = false;
+
+  _AdminMapList _adminList = [];
+  _AdminAuthSub? _authSubscription;
+
+  SupabaseClient get _supabase => Supabase.instance.client;
+
+  String get _currentLoginEmail =>
+      (_supabase.auth.currentUser?.email ?? '').trim().toLowerCase();
+
+  String get _currentLoginUid => _supabase.auth.currentUser?.id ?? '';
+
+  @override
+  void initState() {
+    super.initState();
+    _authSubscription = _supabase.auth.onAuthStateChange.listen((AuthState data) {
+      if (data.event == AuthChangeEvent.signedOut || data.session == null) {
+        if (_isClosingOnSignOut || !mounted) return;
+        _isClosingOnSignOut = true;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && Navigator.of(context).canPop()) {
+            Navigator.of(context).pop();
+          }
+        });
+      }
+    });
+    _verifyRootAndLoadList();
+  }
 
   @override
   void dispose() {
+    _authSubscription?.cancel();
     _emailController.dispose();
     super.dispose();
   }
 
-  Future<void> _changeAdminRole(bool makeAdmin) async {
-    final String email = _emailController.text.trim();
-    if (email.isEmpty) {
-      _showAdvSnackBar(context, '請輸入欲設定的帳號信箱', bgColor: Colors.orange.shade800);
-      return;
+  Future<void> _verifyRootAndLoadList() async {
+    try {
+      final User? user = _supabase.auth.currentUser;
+      if (user == null) {
+        if (mounted) {
+          setState(() {
+            _isCheckingRole = false;
+            _isVerifiedRoot = false;
+            _isLoadingList = false;
+          });
+        }
+        return;
+      }
+
+      final _AdminMap? profile = await _supabase
+          .from('profiles')
+          .select('role')
+          .eq('id', user.id)
+          .maybeSingle();
+
+      final bool isRoot =
+          (profile?['role'] ?? '').toString() == '系統管理員(root)';
+
+      if (!mounted) return;
+      setState(() {
+        _isCheckingRole = false;
+        _isVerifiedRoot = isRoot;
+      });
+
+      if (isRoot) {
+        await _loadAdmins();
+      } else {
+        setState(() => _isLoadingList = false);
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _isCheckingRole = false;
+          _isVerifiedRoot = false;
+          _isLoadingList = false;
+        });
+        _showAdvSnackBar(
+          context,
+          _getFriendlyErrorMsg(e),
+          bgColor: Colors.redAccent,
+        );
+      }
+    }
+  }
+
+  Future<void> _loadAdmins({bool silent = false}) async {
+    if (!_isVerifiedRoot) return;
+    if (!silent && mounted) {
+      setState(() => _isLoadingList = true);
     }
 
-    if (!makeAdmin) {
-      final bool? confirm = await showDialog<bool>(
-        context: context,
-        builder: (BuildContext dialogCtx) => BackdropFilter(
-          filter: ImageFilter.blur(sigmaX: 10, sigmaY: 10),
-          child: AlertDialog(
-            backgroundColor: const Color(0xFF141B24).withValues(alpha: 0.94),
-            elevation: 0,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(20),
-              side: BorderSide(
-                color: Colors.white.withValues(alpha: 0.16),
-                width: 1.2,
-              ),
+    try {
+      final dynamic res = await _supabase.rpc('get_admin_users');
+      if (!mounted) return;
+      if (res is List) {
+        setState(() {
+          _adminList = res
+              .map((dynamic e) => _AdminMap.from(e as Map))
+              .toList();
+          _isLoadingList = false;
+        });
+      } else {
+        setState(() => _isLoadingList = false);
+      }
+    } catch (e) {
+      debugPrint('手機版讀取管理員清單失敗: $e');
+      if (mounted) {
+        setState(() => _isLoadingList = false);
+        _showAdvSnackBar(
+          context,
+          '讀取管理員列表失敗：${_getFriendlyErrorMsg(e)}',
+          bgColor: Colors.redAccent,
+        );
+      }
+    }
+  }
+
+  Future<bool> _showDarkConfirmDialog({
+    required IconData icon,
+    required Color accentColor,
+    required String title,
+    required String content,
+    required String confirmText,
+  }) async {
+    final bool? confirmed = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext dialogCtx) => BackdropFilter(
+        filter: ImageFilter.blur(sigmaX: 10, sigmaY: 10),
+        child: AlertDialog(
+          backgroundColor: const Color(0xFF141B24).withValues(alpha: 0.94),
+          elevation: 0,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(20),
+            side: BorderSide(
+              color: accentColor.withValues(alpha: 0.45),
+              width: 1.2,
             ),
-            title: const Row(
-              children: [
-                Icon(Icons.warning_amber_rounded, color: _kAccentRed, size: 22),
-                SizedBox(width: 8),
-                Text(
-                  '撤銷權限確認',
-                  style: TextStyle(
+          ),
+          title: Row(
+            children: [
+              Icon(icon, color: accentColor, size: 22),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  title,
+                  style: const TextStyle(
                     fontWeight: FontWeight.bold,
-                    fontSize: 16,
+                    fontSize: 15.5,
                     color: Colors.white,
-                  ),
-                ),
-              ],
-            ),
-            content: Text(
-              '確定要將 $email 降級為一般使用者嗎？\n對方將立即失去全系統設備的檢視與操作權限。',
-              style: const TextStyle(
-                height: 1.5,
-                color: Colors.white70,
-                fontSize: 13.5,
-              ),
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(dialogCtx, false),
-                child: const Text(
-                  '取消',
-                  style: TextStyle(color: Colors.white54),
-                ),
-              ),
-              TextButton(
-                onPressed: () => Navigator.pop(dialogCtx, true),
-                child: const Text(
-                  '確定撤銷',
-                  style: TextStyle(
-                    color: _kAccentRed,
-                    fontWeight: FontWeight.bold,
                   ),
                 ),
               ),
             ],
           ),
+          content: Text(
+            content,
+            style: const TextStyle(
+              height: 1.5,
+              color: Colors.white70,
+              fontSize: 13.5,
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogCtx, false),
+              child: const Text(
+                '取消',
+                style: TextStyle(color: Colors.white54),
+              ),
+            ),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: accentColor,
+                foregroundColor:
+                    accentColor == _kAccentAmber ? Colors.black87 : Colors.white,
+                elevation: 0,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(8),
+                ),
+              ),
+              onPressed: () => Navigator.pop(dialogCtx, true),
+              child: Text(
+                confirmText,
+                style: const TextStyle(fontWeight: FontWeight.bold),
+              ),
+            ),
+          ],
         ),
+      ),
+    );
+    return confirmed == true;
+  }
+
+  // 動作 A：新增一般系統管理員 / 撤銷管理員降回一般使用者
+  Future<void> _changeAdminRole(bool makeAdmin, {String? targetEmail}) async {
+    if (!_isVerifiedRoot || _isProcessing) return;
+
+    final String email = (targetEmail ?? _emailController.text).trim();
+    if (email.isEmpty) {
+      _showAdvSnackBar(context, '請輸入欲設定的帳號信箱', bgColor: Colors.orange.shade800);
+      return;
+    }
+
+    if (!makeAdmin && email.toLowerCase() == _currentLoginEmail) {
+      _showAdvSnackBar(
+        context,
+        '安全限制：無法撤銷或降級自己的帳號權限',
+        bgColor: Colors.redAccent,
       );
-      if (confirm != true) return;
+      return;
+    }
+
+    if (!makeAdmin) {
+      final bool ok = await _showDarkConfirmDialog(
+        icon: Icons.warning_amber_rounded,
+        accentColor: Colors.redAccent,
+        title: '撤銷管理員權限確認',
+        content: '確定要將 $email 降級為「一般使用者」嗎？\n對方將立即失去全系統設備的檢視與操作權限。',
+        confirmText: '確定撤銷',
+      );
+      if (!ok) return;
     }
 
     setState(() => _isProcessing = true);
@@ -220,7 +375,7 @@ class _AdminPromotionScreenState extends State<AdminPromotionScreen> {
       final String rpcName = makeAdmin
           ? 'promote_to_admin_by_email'
           : 'demote_from_admin_by_email';
-      final dynamic response = await Supabase.instance.client.rpc(
+      final dynamic response = await _supabase.rpc(
         rpcName,
         params: {'target_email': email},
       );
@@ -228,9 +383,19 @@ class _AdminPromotionScreenState extends State<AdminPromotionScreen> {
       if (!mounted) return;
 
       if (response['success'] == true) {
-        _emailController.clear();
-        FocusScope.of(context).unfocus();
-        _showAdvSnackBar(context, response['message'].toString());
+        await logUserAction(
+          '權限變動',
+          details: '將帳號 $email ${makeAdmin ? '升級為系統管理員' : '降級為一般使用者'}',
+        );
+        if (!mounted) return; // 🎯 補上這行檢查，或下方改用 FocusManager，Linter 警示立即消失
+        if (targetEmail == null) {
+          _emailController.clear();
+          FocusManager.instance.primaryFocus?.unfocus();
+        }
+        await _loadAdmins(silent: true);
+        if (mounted) {
+          _showAdvSnackBar(context, response['message'].toString());
+        }
       } else {
         _showAdvSnackBar(
           context,
@@ -251,13 +416,402 @@ class _AdminPromotionScreenState extends State<AdminPromotionScreen> {
     }
   }
 
+  // 🎯 動作 B：系統管理員 ⇄ 系統管理員(root) 雙向升降級（嚴格禁止自我降級）
+  Future<void> _changeRootRole({
+    required String targetEmail,
+    required bool makeRoot,
+  }) async {
+    if (!_isVerifiedRoot || _isProcessing) return;
+
+    final String cleanEmail = targetEmail.trim();
+    if (cleanEmail.isEmpty) return;
+
+    if (!makeRoot && cleanEmail.toLowerCase() == _currentLoginEmail) {
+      _showAdvSnackBar(
+        context,
+        '安全限制：您無法將自己的帳號降級！',
+        bgColor: Colors.redAccent,
+      );
+      return;
+    }
+
+    final bool ok = await _showDarkConfirmDialog(
+      icon: makeRoot
+          ? Icons.security_rounded
+          : Icons.person_remove_alt_1_rounded,
+      accentColor: makeRoot ? Colors.deepOrangeAccent : _kAccentAmber,
+      title: makeRoot ? '升級為 root 最高權限' : '撤銷 root 權限確認',
+      content: makeRoot
+          ? '確定要將「$cleanEmail」由系統管理員升級為「系統管理員(root)」嗎？\n\n升級後，該帳號將擁有指派管理員、強制移轉設備與跨設備修改參數等最高權限。'
+          : '確定要撤銷「$cleanEmail」的 root 身分，並降級為一般「系統管理員」嗎？\n\n降級後，對方仍可檢視全站設備與連線狀況，但無法再管理權限或強制移轉設備。',
+      confirmText: makeRoot ? '確定升級' : '確定降級',
+    );
+
+    if (!ok) return;
+
+    setState(() => _isProcessing = true);
+
+    try {
+      final dynamic response = await _supabase.rpc(
+        'change_root_role_by_email',
+        params: {
+          'target_email': cleanEmail,
+          'make_root': makeRoot,
+        },
+      );
+
+      if (!mounted) return;
+
+      if (response['success'] == true) {
+        await logUserAction(
+          '權限變動',
+          details: makeRoot
+              ? '將系統管理員 $cleanEmail 升級為「系統管理員(root)」'
+              : '撤銷 $cleanEmail 的 root 權限，降級為「系統管理員」',
+        );
+        await _loadAdmins(silent: true);
+        if (mounted) {
+          _showAdvSnackBar(context, response['message'].toString());
+        }
+      } else {
+        _showAdvSnackBar(
+          context,
+          response['message'].toString(),
+          bgColor: Colors.redAccent,
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        _showAdvSnackBar(
+          context,
+          _getFriendlyErrorMsg(e),
+          bgColor: Colors.redAccent,
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isProcessing = false);
+    }
+  }
+
+  Widget _buildAdminItemCard(_AdminMap admin) {
+    final String email = (admin['email'] ?? '').toString();
+    final String uid = (admin['id'] ?? '').toString();
+    final String role = (admin['role'] ?? '系統管理員').toString();
+    final bool isTargetRoot = role == '系統管理員(root)';
+    final bool isSelf =
+        (email.toLowerCase() == _currentLoginEmail &&
+            _currentLoginEmail.isNotEmpty) ||
+        (uid == _currentLoginUid && _currentLoginUid.isNotEmpty);
+
+    final Color roleColor = isTargetRoot ? _kAccentRed : _kAccentBlue;
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      decoration: BoxDecoration(
+        color: _kDarkCardBg.withValues(alpha: _kCardOpacity),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: isTargetRoot
+              ? _kAccentRed.withValues(alpha: 0.32)
+              : Colors.white.withValues(alpha: _kCardBorderOpacity),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 36,
+                height: 36,
+                decoration: BoxDecoration(
+                  color: roleColor.withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Icon(
+                  isTargetRoot
+                      ? Icons.shield_rounded
+                      : Icons.admin_panel_settings_rounded,
+                  color: roleColor,
+                  size: 19,
+                ),
+              ),
+              const SizedBox(width: 11),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Flexible(
+                          child: Text(
+                            email,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontWeight: FontWeight.bold,
+                              fontSize: 13.5,
+                            ),
+                          ),
+                        ),
+                        if (isTargetRoot) ...[
+                          const SizedBox(width: 6),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 1.5,
+                            ),
+                            decoration: BoxDecoration(
+                              color: _kAccentRed.withValues(alpha: 0.16),
+                              borderRadius: BorderRadius.circular(4),
+                              border: Border.all(
+                                color: _kAccentRed.withValues(alpha: 0.45),
+                              ),
+                            ),
+                            child: const Text(
+                              'ROOT',
+                              style: TextStyle(
+                                color: _kAccentRed,
+                                fontSize: 9.5,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      role,
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: isTargetRoot
+                            ? const Color(0xFFFCA5A5)
+                            : Colors.white54,
+                        fontWeight:
+                            isTargetRoot ? FontWeight.w600 : FontWeight.normal,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              if (isSelf)
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 4,
+                  ),
+                  decoration: BoxDecoration(
+                    color: Colors.white.withValues(alpha: 0.08),
+                    borderRadius: BorderRadius.circular(6),
+                    border: Border.all(
+                      color: Colors.white.withValues(alpha: 0.14),
+                    ),
+                  ),
+                  child: const Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.lock_outline_rounded,
+                        size: 12,
+                        color: Colors.white54,
+                      ),
+                      SizedBox(width: 4),
+                      Text(
+                        '目前帳號 (本人)',
+                        style: TextStyle(
+                          color: Colors.white70,
+                          fontSize: 11,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+            ],
+          ),
+
+          // 非本人帳號才顯示底部操作按鈕列（支援窄螢幕不擠壓折行）
+          if (!isSelf) ...[
+            const SizedBox(height: 10),
+            Divider(height: 1, color: Colors.white.withValues(alpha: 0.08)),
+            const SizedBox(height: 9),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: isTargetRoot
+                  ? [
+                      OutlinedButton.icon(
+                        icon: const Icon(
+                          Icons.arrow_downward_rounded,
+                          size: 14,
+                        ),
+                        label: const Text(
+                          '降級為管理員',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: _kAccentAmber,
+                          side: BorderSide(
+                            color: _kAccentAmber.withValues(alpha: 0.55),
+                          ),
+                          backgroundColor:
+                              _kAccentAmber.withValues(alpha: 0.08),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 11,
+                            vertical: 6,
+                          ),
+                          minimumSize: Size.zero,
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(7),
+                          ),
+                        ),
+                        onPressed: _isProcessing
+                            ? null
+                            : () => _changeRootRole(
+                                  targetEmail: email,
+                                  makeRoot: false,
+                                ),
+                      ),
+                    ]
+                  : [
+                      OutlinedButton.icon(
+                        icon: const Icon(
+                          Icons.arrow_upward_rounded,
+                          size: 14,
+                        ),
+                        label: const Text(
+                          '升級為 root',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: const Color(0xFFFB923C),
+                          side: BorderSide(
+                            color: const Color(0xFFFB923C)
+                                .withValues(alpha: 0.55),
+                          ),
+                          backgroundColor:
+                              const Color(0xFFFB923C).withValues(alpha: 0.08),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 11,
+                            vertical: 6,
+                          ),
+                          minimumSize: Size.zero,
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(7),
+                          ),
+                        ),
+                        onPressed: _isProcessing
+                            ? null
+                            : () => _changeRootRole(
+                                  targetEmail: email,
+                                  makeRoot: true,
+                                ),
+                      ),
+                      const SizedBox(width: 8),
+                      OutlinedButton.icon(
+                        icon: const Icon(
+                          Icons.remove_moderator_rounded,
+                          size: 14,
+                        ),
+                        label: const Text(
+                          '撤銷權限',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: _kAccentRed,
+                          side: BorderSide(
+                            color: _kAccentRed.withValues(alpha: 0.50),
+                          ),
+                          backgroundColor:
+                              _kAccentRed.withValues(alpha: 0.08),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 11,
+                            vertical: 6,
+                          ),
+                          minimumSize: Size.zero,
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(7),
+                          ),
+                        ),
+                        onPressed: _isProcessing
+                            ? null
+                            : () => _changeAdminRole(
+                                  false,
+                                  targetEmail: email,
+                                ),
+                      ),
+                    ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: SystemUiOverlayStyle.light,
       child: Scaffold(
         backgroundColor: Colors.black,
-        appBar: _buildAdvAppBar(context, '管理員權限'),
+        appBar: AppBar(
+          systemOverlayStyle: SystemUiOverlayStyle.light,
+          title: const Text(
+            '管理員權限管理',
+            style: TextStyle(
+              fontSize: 16,
+              fontWeight: FontWeight.bold,
+              color: Colors.white,
+            ),
+          ),
+          backgroundColor: _kAppBarBg.withValues(alpha: 0.92),
+          surfaceTintColor: Colors.transparent,
+          elevation: 0,
+          leading: IconButton(
+            icon: const Icon(
+              Icons.arrow_back_ios_new_rounded,
+              size: 17,
+              color: Colors.white,
+            ),
+            onPressed: () => Navigator.pop(context),
+          ),
+          actions: [
+            if (_isVerifiedRoot)
+              IconButton(
+                tooltip: '重新整理',
+                icon: _isLoadingList
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(
+                          color: _kAccentTeal,
+                          strokeWidth: 2,
+                        ),
+                      )
+                    : const Icon(
+                        Icons.refresh_rounded,
+                        color: _kAccentTeal,
+                        size: 20,
+                      ),
+                onPressed: _isLoadingList ? null : () => _loadAdmins(),
+              ),
+            const SizedBox(width: 4),
+          ],
+        ),
         body: DecoratedBox(
           decoration: const BoxDecoration(
             gradient: LinearGradient(
@@ -266,158 +820,276 @@ class _AdminPromotionScreenState extends State<AdminPromotionScreen> {
               colors: [_kBgTop, _kBgBottom],
             ),
           ),
-          child: Padding(
-            padding: const EdgeInsets.all(16.0),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Container(
-                  padding: const EdgeInsets.all(16),
-                  decoration: BoxDecoration(
-                    color: _kAccentRed.withValues(alpha: 0.12),
-                    borderRadius: BorderRadius.circular(16),
-                    border: Border.all(
-                      color: _kAccentRed.withValues(alpha: 0.35),
-                    ),
-                  ),
-                  child: const Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Icon(
-                        Icons.admin_panel_settings_rounded,
-                        color: _kAccentRed,
-                        size: 24,
-                      ),
-                      SizedBox(width: 12),
-                      Expanded(
-                        child: Text(
-                          '升級權限後，該帳號將獲得系統管理員權限；若撤銷權限，該帳號將恢復為一般使用者權限。',
-                          style: TextStyle(
-                            fontSize: 13,
-                            color: Color(0xFFFCA5A5),
-                            height: 1.5,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 24),
-                Container(
-                  padding: const EdgeInsets.all(20),
-                  decoration: _obsidianCardDecoration(radius: 16),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Text(
-                        '輸入欲設定的帳號 (電子郵件)：',
-                        style: TextStyle(
-                          fontSize: 13.5,
-                          fontWeight: FontWeight.bold,
-                          color: Colors.white,
-                        ),
-                      ),
-                      const SizedBox(height: 14),
-                      TextField(
-                        controller: _emailController,
-                        keyboardType: TextInputType.emailAddress,
-                        style: const TextStyle(color: Colors.white, fontSize: 14),
-                        cursorColor: _kAccentTeal,
-                        decoration: InputDecoration(
-                          hintText: 'example@email.com',
-                          hintStyle: const TextStyle(color: Colors.white38),
-                          prefixIcon: const Icon(
-                            Icons.email_outlined,
-                            color: _kAccentTeal,
-                          ),
-                          filled: true,
-                          fillColor: _kInputFillBg,
-                          enabledBorder: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(12),
-                            borderSide: BorderSide(
-                              color: Colors.white.withValues(alpha: 0.14),
-                            ),
-                          ),
-                          focusedBorder: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(12),
-                            borderSide: const BorderSide(
-                              color: _kAccentTeal,
-                              width: 1.4,
-                            ),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(height: 20),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: ElevatedButton(
-                              style: ElevatedButton.styleFrom(
-                                backgroundColor: _kPrimaryBtnTeal,
-                                disabledBackgroundColor: Colors.white12,
-                                foregroundColor: Colors.white,
-                                padding: const EdgeInsets.symmetric(vertical: 14),
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(12),
+          child: SafeArea(
+            child: _isCheckingRole
+                ? const Center(
+                    child: CircularProgressIndicator(color: _kAccentTeal),
+                  )
+                : !_isVerifiedRoot
+                    ? Center(
+                        child: Padding(
+                          padding: const EdgeInsets.all(24.0),
+                          child: Container(
+                            padding: const EdgeInsets.all(22),
+                            decoration: _obsidianCardDecoration(radius: 16),
+                            child: const Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  Icons.gpp_bad_rounded,
+                                  color: _kAccentRed,
+                                  size: 42,
                                 ),
-                                elevation: 0,
-                              ),
-                              onPressed: _isProcessing
-                                  ? null
-                                  : () => _changeAdminRole(true),
-                              child: _isProcessing
-                                  ? const SizedBox(
-                                      width: 18,
-                                      height: 18,
-                                      child: CircularProgressIndicator(
-                                        color: Colors.white,
-                                        strokeWidth: 2,
+                                SizedBox(height: 10),
+                                Text(
+                                  '僅限系統管理員(root)存取',
+                                  style: TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 15,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      )
+                    : Align(
+                        alignment: Alignment.topCenter,
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 680),
+                          child: RefreshIndicator(
+                            color: _kAccentTeal,
+                            backgroundColor: _kDarkCardBg,
+                            onRefresh: () => _loadAdmins(silent: true),
+                            child: ListView(
+                              padding:
+                                  const EdgeInsets.fromLTRB(16, 14, 16, 28),
+                              children: [
+                                // 1. 權限說明提示卡
+                                Container(
+                                  padding: const EdgeInsets.all(14),
+                                  decoration: BoxDecoration(
+                                    color: _kAccentRed.withValues(alpha: 0.10),
+                                    borderRadius: BorderRadius.circular(14),
+                                    border: Border.all(
+                                      color:
+                                          _kAccentRed.withValues(alpha: 0.30),
+                                    ),
+                                  ),
+                                  child: const Row(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Icon(
+                                        Icons.shield_outlined,
+                                        color: _kAccentRed,
+                                        size: 20,
                                       ),
-                                    )
-                                  : const Text(
-                                      '升級權限',
-                                      style: TextStyle(
-                                        fontWeight: FontWeight.bold,
-                                        fontSize: 14,
+                                      SizedBox(width: 10),
+                                      Expanded(
+                                        child: Text(
+                                          '• 輸入一般使用者信箱可設為「系統管理員」。\n'
+                                          '• 下方列表可將管理員升級為「系統管理員(root)」或降級（本人帳號無法自我降級）。',
+                                          style: TextStyle(
+                                            fontSize: 12,
+                                            color: Color(0xFFFCA5A5),
+                                            height: 1.48,
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                const SizedBox(height: 16),
+
+                                // 2. 新增一般系統管理員卡片
+                                Container(
+                                  padding: const EdgeInsets.all(16),
+                                  decoration:
+                                      _obsidianCardDecoration(radius: 16),
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.stretch,
+                                    children: [
+                                      const Text(
+                                        '新增系統管理員',
+                                        style: TextStyle(
+                                          fontSize: 13.5,
+                                          fontWeight: FontWeight.bold,
+                                          color: Colors.white,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 12),
+                                      Row(
+                                        children: [
+                                          Expanded(
+                                            child: TextField(
+                                              controller: _emailController,
+                                              keyboardType:
+                                                  TextInputType.emailAddress,
+                                              style: const TextStyle(
+                                                color: Colors.white,
+                                                fontSize: 13.5,
+                                              ),
+                                              cursorColor: _kAccentTeal,
+                                              onSubmitted: (_) =>
+                                                  _changeAdminRole(true),
+                                              decoration: InputDecoration(
+                                                hintText: '輸入註冊信箱...',
+                                                hintStyle: const TextStyle(
+                                                  color: Colors.white38,
+                                                  fontSize: 13,
+                                                ),
+                                                prefixIcon: const Icon(
+                                                  Icons.email_outlined,
+                                                  color: _kAccentTeal,
+                                                  size: 18,
+                                                ),
+                                                isDense: true,
+                                                contentPadding:
+                                                    const EdgeInsets.symmetric(
+                                                  vertical: 12,
+                                                  horizontal: 12,
+                                                ),
+                                                filled: true,
+                                                fillColor: _kInputFillBg,
+                                                enabledBorder:
+                                                    OutlineInputBorder(
+                                                  borderRadius:
+                                                      BorderRadius.circular(11),
+                                                  borderSide: BorderSide(
+                                                    color: Colors.white
+                                                        .withValues(
+                                                          alpha: 0.14,
+                                                        ),
+                                                  ),
+                                                ),
+                                                focusedBorder:
+                                                    OutlineInputBorder(
+                                                  borderRadius:
+                                                      BorderRadius.circular(11),
+                                                  borderSide: const BorderSide(
+                                                    color: _kAccentTeal,
+                                                    width: 1.4,
+                                                  ),
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                          const SizedBox(width: 10),
+                                          SizedBox(
+                                            height: 43,
+                                            child: ElevatedButton(
+                                              style: ElevatedButton.styleFrom(
+                                                backgroundColor:
+                                                    _kPrimaryBtnTeal,
+                                                disabledBackgroundColor:
+                                                    Colors.white12,
+                                                foregroundColor: Colors.white,
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                  horizontal: 16,
+                                                ),
+                                                shape: RoundedRectangleBorder(
+                                                  borderRadius:
+                                                      BorderRadius.circular(11),
+                                                ),
+                                                elevation: 0,
+                                              ),
+                                              onPressed: _isProcessing
+                                                  ? null
+                                                  : () =>
+                                                      _changeAdminRole(true),
+                                              child: _isProcessing
+                                                  ? const SizedBox(
+                                                      width: 16,
+                                                      height: 16,
+                                                      child:
+                                                          CircularProgressIndicator(
+                                                        color: Colors.white,
+                                                        strokeWidth: 2,
+                                                      ),
+                                                    )
+                                                  : const Text(
+                                                      '設為管理員',
+                                                      style: TextStyle(
+                                                        fontWeight:
+                                                            FontWeight.bold,
+                                                        fontSize: 13,
+                                                      ),
+                                                    ),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                const SizedBox(height: 20),
+
+                                // 3. 目前管理員列表標題
+                                Padding(
+                                  padding: const EdgeInsets.only(
+                                    left: 4,
+                                    bottom: 10,
+                                  ),
+                                  child: Row(
+                                    children: [
+                                      const Text(
+                                        '目前管理員列表',
+                                        style: TextStyle(
+                                          color: Colors.white70,
+                                          fontSize: 13,
+                                          fontWeight: FontWeight.bold,
+                                        ),
+                                      ),
+                                      const SizedBox(width: 6),
+                                      Text(
+                                        '(${_adminList.length})',
+                                        style: const TextStyle(
+                                          color: _kAccentTeal,
+                                          fontSize: 12.5,
+                                          fontWeight: FontWeight.bold,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+
+                                // 4. 管理員卡片清單
+                                if (_isLoadingList)
+                                  const Padding(
+                                    padding: EdgeInsets.symmetric(vertical: 40),
+                                    child: Center(
+                                      child: CircularProgressIndicator(
+                                        color: _kAccentTeal,
                                       ),
                                     ),
+                                  )
+                                else if (_adminList.isEmpty)
+                                  Container(
+                                    padding: const EdgeInsets.all(24),
+                                    decoration:
+                                        _obsidianCardDecoration(radius: 14),
+                                    child: const Center(
+                                      child: Text(
+                                        '目前無任何系統管理員紀錄',
+                                        style: TextStyle(
+                                          color: Colors.white38,
+                                          fontSize: 13,
+                                        ),
+                                      ),
+                                    ),
+                                  )
+                                else
+                                  ..._adminList.map(_buildAdminItemCard),
+                              ],
                             ),
                           ),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: OutlinedButton(
-                              style: OutlinedButton.styleFrom(
-                                foregroundColor: _kAccentRed,
-                                side: BorderSide(
-                                  color: _isProcessing
-                                      ? Colors.white24
-                                      : _kAccentRed.withValues(alpha: 0.7),
-                                ),
-                                padding: const EdgeInsets.symmetric(vertical: 14),
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(12),
-                                ),
-                              ),
-                              onPressed: _isProcessing
-                                  ? null
-                                  : () => _changeAdminRole(false),
-                              child: const Text(
-                                '撤銷權限',
-                                style: TextStyle(
-                                  fontWeight: FontWeight.bold,
-                                  fontSize: 14,
-                                ),
-                              ),
-                            ),
-                          ),
-                        ],
+                        ),
                       ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
           ),
         ),
       ),
@@ -433,6 +1105,7 @@ class DeviceAdvancedSettingsScreen extends StatelessWidget {
   final String inverterSn;
   final bool isRootOrOwner;
   final bool isRoot;
+  final bool isAdmin;
 
   const DeviceAdvancedSettingsScreen({
     super.key,
@@ -440,6 +1113,7 @@ class DeviceAdvancedSettingsScreen extends StatelessWidget {
     required this.inverterSn,
     required this.isRootOrOwner,
     this.isRoot = false,
+    this.isAdmin = false,
   });
 
   Future<void> _promptDtuPassword(BuildContext parentContext) async {
@@ -1147,7 +1821,7 @@ class DeviceAdvancedSettingsScreen extends StatelessWidget {
                         _promptTransferDevice(context);
                       },
                     ),
-                    if (isRoot) ...[
+                    if (isAdmin || isRoot) ...[
                       Padding(
                         padding: const EdgeInsets.symmetric(vertical: 8),
                         child: Divider(
@@ -1160,7 +1834,7 @@ class DeviceAdvancedSettingsScreen extends StatelessWidget {
                         context: context,
                         icon: Icons.hub_rounded,
                         iconColor: const Color(0xFF38BDF8),
-                        title: 'DTU連線狀態(root權限)',
+                        title: 'DTU連線狀態',
                         subtitle: '檢視DTU連線狀態與心跳訊號',
                         onTap: () {
                           Navigator.push(
@@ -1173,15 +1847,16 @@ class DeviceAdvancedSettingsScreen extends StatelessWidget {
                           );
                         },
                       ),
-                      _buildGlassTile(
-                        context: context,
-                        icon: Icons.gavel_rounded,
-                        iconColor: _kAccentRed,
-                        title: '設備所有權強制移轉(root權限)',
-                        subtitle: '強制轉移設備所有權並清除分享紀錄',
-                        isDanger: true,
-                        onTap: () => _promptForceTransfer(context),
-                      ),
+                      if (isRoot)
+                        _buildGlassTile(
+                          context: context,
+                          icon: Icons.gavel_rounded,
+                          iconColor: _kAccentRed,
+                          title: '設備所有權強制移轉(root權限)',
+                          subtitle: '強制轉移設備所有權並清除分享紀錄',
+                          isDanger: true,
+                          onTap: () => _promptForceTransfer(context),
+                        ),
                     ],
                   ],
                 ),
@@ -1198,7 +1873,8 @@ class DeviceAdvancedSettingsScreen extends StatelessWidget {
 // 3. 系統進階設定 (SystemAdvancedSettingsScreen)
 // ==========================================
 class SystemAdvancedSettingsScreen extends StatelessWidget {
-  const SystemAdvancedSettingsScreen({super.key});
+  final bool isRoot;
+  const SystemAdvancedSettingsScreen({super.key, this.isRoot = false});
 
   @override
   Widget build(BuildContext context) {
@@ -1206,7 +1882,10 @@ class SystemAdvancedSettingsScreen extends StatelessWidget {
       value: SystemUiOverlayStyle.light,
       child: Scaffold(
         backgroundColor: Colors.black,
-        appBar: _buildAdvAppBar(context, '進階設定 (root 權限)'),
+        appBar: _buildAdvAppBar(
+          context,
+          isRoot ? '進階設定 (root 權限)' : '進階設定 (管理員)',
+        ),
         body: DecoratedBox(
           decoration: const BoxDecoration(
             gradient: LinearGradient(
@@ -1218,103 +1897,111 @@ class SystemAdvancedSettingsScreen extends StatelessWidget {
           child: ListView(
             padding: const EdgeInsets.all(16),
             children: [
-              Container(
-                decoration: _obsidianCardDecoration(radius: 16),
-                child: ListTile(
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(16),
-                  ),
-                  contentPadding: const EdgeInsets.symmetric(
-                    horizontal: 16,
-                    vertical: 6,
-                  ),
-                  leading: Container(
-                    width: 40,
-                    height: 40,
-                    decoration: BoxDecoration(
-                      color: _kAccentTeal.withValues(alpha: 0.15),
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: const Icon(
-                      Icons.admin_panel_settings_rounded,
-                      color: _kAccentTeal,
-                    ),
-                  ),
-                  title: const Text(
-                    '管理員權限設定',
-                    style: TextStyle(
-                      fontSize: 14,
-                      fontWeight: FontWeight.bold,
-                      color: Colors.white,
-                    ),
-                  ),
-                  subtitle: const Text(
-                    '指派或撤銷系統管理員身分',
-                    style: TextStyle(fontSize: 12, color: Colors.white54),
-                  ),
-                  trailing: const Icon(
-                    Icons.arrow_forward_ios_rounded,
-                    size: 14,
-                    color: Colors.white38,
-                  ),
-                  onTap: () {
-                    Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                        builder: (_) => const AdminPromotionScreen(),
+              if (isRoot) ...[
+                Container(
+                  decoration: _obsidianCardDecoration(radius: 16),
+                  child: Material(
+                    type: MaterialType.transparency,
+                    child: ListTile(
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(16),
                       ),
-                    );
-                  },
+                      contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: 6,
+                      ),
+                      leading: Container(
+                        width: 40,
+                        height: 40,
+                        decoration: BoxDecoration(
+                          color: _kAccentTeal.withValues(alpha: 0.15),
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: const Icon(
+                          Icons.admin_panel_settings_rounded,
+                          color: _kAccentTeal,
+                        ),
+                      ),
+                      title: const Text(
+                        '管理員權限設定',
+                        style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.bold,
+                          color: Colors.white,
+                        ),
+                      ),
+                      subtitle: const Text(
+                        '指派或撤銷系統管理員身分',
+                        style: TextStyle(fontSize: 12, color: Colors.white54),
+                      ),
+                      trailing: const Icon(
+                        Icons.arrow_forward_ios_rounded,
+                        size: 14,
+                        color: Colors.white38,
+                      ),
+                      onTap: () {
+                        Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                            builder: (_) => const AdminPromotionScreen(),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
                 ),
-              ),
-              const SizedBox(height: 12),
+                const SizedBox(height: 12),
+              ],
               Container(
                 decoration: _obsidianCardDecoration(radius: 16),
-                child: ListTile(
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(16),
-                  ),
-                  contentPadding: const EdgeInsets.symmetric(
-                    horizontal: 16,
-                    vertical: 6,
-                  ),
-                  leading: Container(
-                    width: 40,
-                    height: 40,
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF38BDF8).withValues(alpha: 0.15),
-                      borderRadius: BorderRadius.circular(12),
+                child: Material(
+                  type: MaterialType.transparency,
+                  child: ListTile(
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(16),
                     ),
-                    child: const Icon(
-                      Icons.hub_rounded,
-                      color: Color(0xFF38BDF8),
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 6,
                     ),
-                  ),
-                  title: const Text(
-                    'DTU連線狀態',
-                    style: TextStyle(
-                      fontSize: 14,
-                      fontWeight: FontWeight.bold,
-                      color: Colors.white,
-                    ),
-                  ),
-                  subtitle: const Text(
-                    '檢視所有DTU連線狀態與心跳訊號',
-                    style: TextStyle(fontSize: 12, color: Colors.white54),
-                  ),
-                  trailing: const Icon(
-                    Icons.arrow_forward_ios_rounded,
-                    size: 14,
-                    color: Colors.white38,
-                  ),
-                  onTap: () {
-                    Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                        builder: (_) => const DtuConnectionStatusScreen(),
+                    leading: Container(
+                      width: 40,
+                      height: 40,
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF38BDF8).withValues(alpha: 0.15),
+                        borderRadius: BorderRadius.circular(12),
                       ),
-                    );
-                  },
+                      child: const Icon(
+                        Icons.hub_rounded,
+                        color: Color(0xFF38BDF8),
+                      ),
+                    ),
+                    title: const Text(
+                      'DTU連線狀態',
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.bold,
+                        color: Colors.white,
+                      ),
+                    ),
+                    subtitle: const Text(
+                      '檢視所有DTU連線狀態與心跳訊號',
+                      style: TextStyle(fontSize: 12, color: Colors.white54),
+                    ),
+                    trailing: const Icon(
+                      Icons.arrow_forward_ios_rounded,
+                      size: 14,
+                      color: Colors.white38,
+                    ),
+                    onTap: () {
+                      Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => const DtuConnectionStatusScreen(),
+                        ),
+                      );
+                    },
+                  ),
                 ),
               ),
             ],

@@ -196,52 +196,56 @@ class _ProfileScreenState extends State<ProfileScreen> {
             ),
             child: SafeArea(
               top: false,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Container(
-                    width: 38,
-                    height: 4,
-                    margin: const EdgeInsets.only(bottom: 12),
-                    decoration: BoxDecoration(
-                      color: Colors.white.withValues(alpha: 0.24),
-                      borderRadius: BorderRadius.circular(2),
-                    ),
-                  ),
-                  ListTile(
-                    leading: Container(
-                      padding: const EdgeInsets.all(8),
+              // 👇 在這裡包一層透明 Material，消除點擊頭像時兩個 ListTile 拋出的例外
+              child: Material(
+                type: MaterialType.transparency,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      width: 38,
+                      height: 4,
+                      margin: const EdgeInsets.only(bottom: 12),
                       decoration: BoxDecoration(
-                        color: _kAccentTeal.withValues(alpha: 0.15),
-                        borderRadius: BorderRadius.circular(10),
+                        color: Colors.white.withValues(alpha: 0.24),
+                        borderRadius: BorderRadius.circular(2),
                       ),
-                      child: const Icon(Icons.photo_library_rounded, color: _kAccentTeal, size: 20),
                     ),
-                    title: const Text('從手機相簿選取', style: TextStyle(color: Colors.white, fontWeight: FontWeight.w600, fontSize: 14)),
-                    onTap: () {
-                      Navigator.pop(sheetCtx);
-                      _pickAndUploadAvatar(ImageSource.gallery);
-                    },
-                  ),
-                  if (!kIsWeb) ...[
-                    Divider(height: 1, indent: 20, endIndent: 20, color: Colors.white.withValues(alpha: 0.08)),
                     ListTile(
                       leading: Container(
                         padding: const EdgeInsets.all(8),
                         decoration: BoxDecoration(
-                          color: _kAccentAmber.withValues(alpha: 0.15),
+                          color: _kAccentTeal.withValues(alpha: 0.15),
                           borderRadius: BorderRadius.circular(10),
                         ),
-                        child: const Icon(Icons.camera_alt_rounded, color: _kAccentAmber, size: 20),
+                        child: const Icon(Icons.photo_library_rounded, color: _kAccentTeal, size: 20),
                       ),
-                      title: const Text('開啟相機拍照', style: TextStyle(color: Colors.white, fontWeight: FontWeight.w600, fontSize: 14)),
+                      title: const Text('從手機相簿選取', style: TextStyle(color: Colors.white, fontWeight: FontWeight.w600, fontSize: 14)),
                       onTap: () {
                         Navigator.pop(sheetCtx);
-                        _pickAndUploadAvatar(ImageSource.camera);
+                        _pickAndUploadAvatar(ImageSource.gallery);
                       },
                     ),
+                    if (!kIsWeb) ...[
+                      Divider(height: 1, indent: 20, endIndent: 20, color: Colors.white.withValues(alpha: 0.08)),
+                      ListTile(
+                        leading: Container(
+                          padding: const EdgeInsets.all(8),
+                          decoration: BoxDecoration(
+                            color: _kAccentAmber.withValues(alpha: 0.15),
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: const Icon(Icons.camera_alt_rounded, color: _kAccentAmber, size: 20),
+                        ),
+                        title: const Text('開啟相機拍照', style: TextStyle(color: Colors.white, fontWeight: FontWeight.w600, fontSize: 14)),
+                        onTap: () {
+                          Navigator.pop(sheetCtx);
+                          _pickAndUploadAvatar(ImageSource.camera);
+                        },
+                      ),
+                    ],
                   ],
-                ],
+                ),
               ),
             ),
           ),
@@ -561,9 +565,11 @@ class _ProfileScreenState extends State<ProfileScreen> {
     bool isDanger = false,
     BorderRadius? borderRadius,
   }) {
-    return ListTile(
-      shape: borderRadius != null ? RoundedRectangleBorder(borderRadius: borderRadius) : null,
-      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+    return Material(
+      type: MaterialType.transparency,
+      child: ListTile(
+        shape: borderRadius != null ? RoundedRectangleBorder(borderRadius: borderRadius) : null,
+        contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
       leading: Container(
         width: 36,
         height: 36,
@@ -587,6 +593,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
         size: 20,
       ),
       onTap: onTap,
+      ),
     );
   }
 
@@ -729,17 +736,19 @@ class _ProfileScreenState extends State<ProfileScreen> {
                       decoration: _obsidianCardDecoration(radius: 16),
                       child: Column(
                         children: [
-                          if (isRoot) ...[
+                          if (isAdmin) ...[
                             _buildMenuRow(
                               icon: Icons.admin_panel_settings_rounded,
-                              iconColor: _kAccentRed,
-                              title: '進階設定 (root 權限)',
-                              isDanger: true,
+                              iconColor: isRoot ? _kAccentRed : _kAccentAmber,
+                              title: isRoot ? '進階設定 (root權限)' : '進階設定 (管理員)',
+                              isDanger: isRoot,
                               borderRadius: const BorderRadius.vertical(top: Radius.circular(16)),
                               onTap: () {
                                 Navigator.push(
                                   context,
-                                  MaterialPageRoute(builder: (_) => const SystemAdvancedSettingsScreen()),
+                                  MaterialPageRoute(
+                                    builder: (_) => SystemAdvancedSettingsScreen(isRoot: isRoot),
+                                  ),
                                 );
                               },
                             ),
@@ -749,7 +758,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                             icon: Icons.lock_reset_rounded,
                             iconColor: _kAccentTeal,
                             title: '修改密碼',
-                            borderRadius: isRoot ? null : const BorderRadius.vertical(top: Radius.circular(16)),
+                            borderRadius: isAdmin ? null : const BorderRadius.vertical(top: Radius.circular(16)),
                             onTap: _changePasswordDialog,
                           ),
                           Divider(color: Colors.white.withValues(alpha: 0.08), height: 1),

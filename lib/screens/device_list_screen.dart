@@ -12,6 +12,7 @@ import 'w410s_provisioning_screen.dart';
 typedef JsonMap = Map<String, dynamic>;
 typedef JsonMapList = List<JsonMap>;
 typedef StringListMap = Map<String, List<String>>;
+typedef IntLookupMap = Map<String, int>; // 👈 新增這行單層別名
 
 // ==========================================
 // 🎨 共用 Tesla 曜石黑高質感色票
@@ -125,6 +126,11 @@ class _DeviceListScreenState extends State<DeviceListScreen> with WidgetsBinding
   RealtimeChannel? _telemetryInvPsChannel;
   StreamSubscription<AuthState>? _authStateSubscription;
   Timer? _alarmDebounceTimer;
+  Timer? _telemetryDebounceTimer; // 👈 新增：遙測批次防抖計時器
+  final IntLookupMap _pendingSocUpdates = {}; // 👈 新增：待合併的 SOC 更新
+  final IntLookupMap _pendingPowerDirUpdates = {}; // 👈 新增：待合併的充放電方向更新
+  Set<String> _knownSnSet = {}; // 👈 新增：O(1) 序號快速查表
+  String _subscribedTelemetrySnKey = ''; // 👈 新增：避免無謂重建遙測訂閱
 
   String _filterMode = '全部';
   String _localAccountType = '';
@@ -175,6 +181,9 @@ class _DeviceListScreenState extends State<DeviceListScreen> with WidgetsBinding
     _setupRealtimeSubscription();
     _setupProfileSubscription();
     _setupAlarmRealtimeSubscription();
+    if (_knownSnSet.isNotEmpty) {
+      _syncTelemetryRealtimeSubscriptions(forceResubscribe: true);
+    }
   }
 
   void _unsubscribeAllChannels() {
@@ -189,6 +198,7 @@ class _DeviceListScreenState extends State<DeviceListScreen> with WidgetsBinding
     _alarmChannel = null;
     _telemetryTestChannel = null;
     _telemetryInvPsChannel = null;
+    _subscribedTelemetrySnKey = '';
   }
 
   // 🎯 告警狀態異動時採防抖局部刷新，不打斷畫面捲動也不出現全螢幕 Loading
@@ -317,6 +327,41 @@ class _DeviceListScreenState extends State<DeviceListScreen> with WidgetsBinding
           },
         )
         .subscribe();
+  }
+
+  // 🎯 依目前畫面上的機台序號動態建立精準過濾訂閱（上限 80 台內走雲端 inFilter，超過則退回全表 + 本地 O(1) 攔截）
+  void _syncTelemetryRealtimeSubscriptions({bool forceResubscribe = false}) {
+    final user = _supabase.auth.currentUser;
+    if (user == null) return;
+
+    final List<String> sortedSns = _knownSnSet.toList()..sort();
+    if (sortedSns.isEmpty) {
+      _telemetryTestChannel?.unsubscribe();
+      _telemetryInvPsChannel?.unsubscribe();
+      _telemetryTestChannel = null;
+      _telemetryInvPsChannel = null;
+      _subscribedTelemetrySnKey = '';
+      return;
+    }
+
+    final bool useServerInFilter = sortedSns.length <= 80;
+    final String nextKey = useServerInFilter ? 'in:${sortedSns.join(",")}' : 'all';
+
+    if (!forceResubscribe &&
+        _subscribedTelemetrySnKey == nextKey &&
+        _telemetryTestChannel != null &&
+        _telemetryInvPsChannel != null) {
+      return;
+    }
+    _subscribedTelemetrySnKey = nextKey;
+
+    final PostgresChangeFilter? snFilter = useServerInFilter
+        ? PostgresChangeFilter(
+            type: PostgresChangeFilterType.inFilter,
+            column: 'device_id',
+            value: sortedSns,
+          )
+        : null;
 
     _telemetryTestChannel?.unsubscribe();
     _telemetryTestChannel = _supabase
@@ -325,16 +370,16 @@ class _DeviceListScreenState extends State<DeviceListScreen> with WidgetsBinding
           event: PostgresChangeEvent.insert,
           schema: 'public',
           table: 'telemetry_test',
+          filter: snFilter,
           callback: (payload) {
             if (!mounted) return;
             final String sn = (payload.newRecord['device_id'] ?? '').toString();
+            if (sn.isEmpty || !_knownSnSet.contains(sn)) return;
             final int? soc = int.tryParse((payload.newRecord['battery_capacity'] ?? '').toString());
-            if (sn.isEmpty || soc == null) return;
+            if (soc == null) return;
 
-            final int index = _devices.indexWhere((d) => d['sn'].toString() == sn);
-            if (index != -1 && _devices[index]['battery_soc'] != soc) {
-              setState(() => _devices[index]['battery_soc'] = soc);
-            }
+            _pendingSocUpdates[sn] = soc;
+            _scheduleTelemetryBatchFlush();
           },
         )
         .subscribe();
@@ -346,19 +391,57 @@ class _DeviceListScreenState extends State<DeviceListScreen> with WidgetsBinding
           event: PostgresChangeEvent.insert,
           schema: 'public',
           table: 'telemetry_inv_ps',
+          filter: snFilter,
           callback: (payload) {
             if (!mounted) return;
             final String sn = (payload.newRecord['device_id'] ?? '').toString();
+            if (sn.isEmpty || !_knownSnSet.contains(sn)) return;
             final int? powerDir = int.tryParse((payload.newRecord['battery_power_direction'] ?? '').toString());
-            if (sn.isEmpty || powerDir == null) return;
+            if (powerDir == null) return;
 
-            final int index = _devices.indexWhere((d) => d['sn'].toString() == sn);
-            if (index != -1 && _devices[index]['battery_power_dir'] != powerDir) {
-              setState(() => _devices[index]['battery_power_dir'] = powerDir);
-            }
+            _pendingPowerDirUpdates[sn] = powerDir;
+            _scheduleTelemetryBatchFlush();
           },
         )
         .subscribe();
+  }
+
+  // 🎯 800ms 批次合併重繪：無論同時湧入幾十筆遙測封包，每 800ms 最多只觸發 1 次 setState
+  void _scheduleTelemetryBatchFlush() {
+    if (_telemetryDebounceTimer?.isActive ?? false) return;
+    _telemetryDebounceTimer = Timer(const Duration(milliseconds: 800), () {
+      if (!mounted) {
+        _pendingSocUpdates.clear();
+        _pendingPowerDirUpdates.clear();
+        return;
+      }
+      if (_pendingSocUpdates.isEmpty && _pendingPowerDirUpdates.isEmpty) return;
+
+      bool hasChanged = false;
+      for (final d in _devices) {
+        final String sn = (d['sn'] ?? '').toString();
+        if (sn.isEmpty) continue;
+
+        final int? nextSoc = _pendingSocUpdates[sn];
+        if (nextSoc != null && d['battery_soc'] != nextSoc) {
+          d['battery_soc'] = nextSoc;
+          hasChanged = true;
+        }
+
+        final int? nextDir = _pendingPowerDirUpdates[sn];
+        if (nextDir != null && d['battery_power_dir'] != nextDir) {
+          d['battery_power_dir'] = nextDir;
+          hasChanged = true;
+        }
+      }
+
+      _pendingSocUpdates.clear();
+      _pendingPowerDirUpdates.clear();
+
+      if (hasChanged && mounted) {
+        setState(() {});
+      }
+    });
   }
 
   @override
@@ -371,6 +454,9 @@ class _DeviceListScreenState extends State<DeviceListScreen> with WidgetsBinding
       });
     } else if (state == AppLifecycleState.paused || state == AppLifecycleState.inactive) {
       _alarmDebounceTimer?.cancel();
+      _telemetryDebounceTimer?.cancel();
+      _pendingSocUpdates.clear();
+      _pendingPowerDirUpdates.clear();
       _unsubscribeAllChannels();
     }
   }
@@ -379,6 +465,7 @@ class _DeviceListScreenState extends State<DeviceListScreen> with WidgetsBinding
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _alarmDebounceTimer?.cancel();
+    _telemetryDebounceTimer?.cancel();
     _authStateSubscription?.cancel();
     _unsubscribeAllChannels();
     _searchController.dispose();
@@ -392,7 +479,6 @@ class _DeviceListScreenState extends State<DeviceListScreen> with WidgetsBinding
 
   Future<void> _fetchData({bool isSilent = false}) async {
     if (_isFetching) {
-      // 🎯 關鍵修正：若前一次查詢還在執行中，將新的重載請求排入佇列，絕不直接 return 丟棄
       _hasPendingReload = true;
       if (!isSilent) _pendingReloadSilent = false;
       return;
@@ -403,14 +489,18 @@ class _DeviceListScreenState extends State<DeviceListScreen> with WidgetsBinding
     try {
       final JsonMapList data = await _fetchUserDevicesFromDatabase();
       if (mounted) {
+        _knownSnSet = data
+            .map((d) => (d['sn'] ?? '').toString())
+            .where((s) => s.isNotEmpty)
+            .toSet();
         setState(() {
           _devices = data;
           _isLoading = false;
         });
+        _syncTelemetryRealtimeSubscriptions();
       }
     } finally {
       _isFetching = false;
-      // 若查詢期間有收到權限變更或 Session 恢復訊號，立即接續執行最新查詢
       if (_hasPendingReload && mounted) {
         final bool nextSilent = _pendingReloadSilent;
         _hasPendingReload = false;
@@ -420,12 +510,79 @@ class _DeviceListScreenState extends State<DeviceListScreen> with WidgetsBinding
     }
   }
 
+  // 🎯 單次 RPC 批次取得所有機台最新 SOC 與充放電方向；若後端尚未部署 RPC 則自動平滑退回逐台查詢
+  Future<void> _populateLatestBatteryStatus(JsonMapList devices, List<String> snList) async {
+    try {
+      final dynamic batchRes = await _supabase.rpc(
+        'get_latest_battery_status_batch',
+        params: {'p_sn_list': snList},
+      );
+      if (batchRes is List) {
+        final IntLookupMap socBySn = {};
+        final IntLookupMap dirBySn = {};
+        for (final dynamic raw in batchRes) {
+          if (raw is! Map) continue;
+          final String sn = (raw['device_id'] ?? '').toString();
+          if (sn.isEmpty) continue;
+          final int? soc = int.tryParse((raw['battery_soc'] ?? '').toString());
+          final int? dir = int.tryParse((raw['battery_power_dir'] ?? '').toString());
+          if (soc != null) socBySn[sn] = soc;
+          if (dir != null) dirBySn[sn] = dir;
+        }
+        for (final d in devices) {
+          final String sn = (d['sn'] ?? '').toString();
+          if (socBySn.containsKey(sn)) d['battery_soc'] = socBySn[sn];
+          if (dirBySn.containsKey(sn)) d['battery_power_dir'] = dirBySn[sn];
+        }
+        return;
+      }
+    } catch (e) {
+      debugPrint('批次電池狀態 RPC 尚未啟用或失敗，自動回退逐台查詢: $e');
+    }
+
+    // Fallback：相容尚未部署 get_latest_battery_status_batch 的環境
+    await Future.wait(
+      devices.map((d) async {
+        final String sn = (d['sn'] ?? '').toString();
+        if (sn.isEmpty) return;
+        try {
+          final pair = await Future.wait<dynamic>([
+            _supabase
+                .from('telemetry_test')
+                .select('battery_capacity')
+                .eq('device_id', sn)
+                .order('created_at', ascending: false)
+                .limit(1)
+                .maybeSingle(),
+            _supabase
+                .from('telemetry_inv_ps')
+                .select('battery_power_direction')
+                .eq('device_id', sn)
+                .order('created_at', ascending: false)
+                .limit(1)
+                .maybeSingle(),
+          ]);
+
+          final testRes = pair[0] as Map?;
+          final invPsRes = pair[1] as Map?;
+          if (testRes != null) {
+            d['battery_soc'] = int.tryParse(testRes['battery_capacity'].toString());
+          }
+          if (invPsRes != null) {
+            d['battery_power_dir'] = int.tryParse(invPsRes['battery_power_direction'].toString());
+          }
+        } catch (e) {
+          debugPrint('抓取設備 $sn 電池狀態失敗: $e');
+        }
+      }),
+    );
+  }
+
   Future<JsonMapList> _fetchUserDevicesFromDatabase() async {
     final user = _supabase.auth.currentUser;
     if (user == null) return [];
 
     try {
-      // 🎯 雙重保險：網頁版剛登入或按 F5 時若外層尚未傳入 root 角色，主動向 profiles 核實一次
       if (!_isAdmin && _verifiedRoleUserId != user.id) {
         final profileData = await _supabase
             .from('profiles')
@@ -459,50 +616,17 @@ class _DeviceListScreenState extends State<DeviceListScreen> with WidgetsBinding
           .toList();
 
       if (snList.isNotEmpty) {
-        // 併發執行「全設備活躍故障碼查詢」與「各機台最新電池狀態查詢」
+        // 🎯 2N 次查詢壓縮為「1 次故障碼查詢 + 1 次電池狀態批次 RPC」併發執行
         final faultFuture = _supabase
             .from('device_alarms')
             .select('device_id, alarm_code')
             .eq('is_active', true)
             .inFilter('device_id', snList);
 
-        final batteryFutures = Future.wait(
-          devices.map((d) async {
-            final String sn = (d['sn'] ?? '').toString();
-            if (sn.isEmpty) return;
-            try {
-              final pair = await Future.wait<dynamic>([
-                _supabase
-                    .from('telemetry_test')
-                    .select('battery_capacity')
-                    .eq('device_id', sn)
-                    .order('created_at', ascending: false)
-                    .limit(1)
-                    .maybeSingle(),
-                _supabase
-                    .from('telemetry_inv_ps')
-                    .select('battery_power_direction')
-                    .eq('device_id', sn)
-                    .order('created_at', ascending: false)
-                    .limit(1)
-                    .maybeSingle(),
-              ]);
-
-              final testRes = pair[0] as Map?;
-              final invPsRes = pair[1] as Map?;
-              if (testRes != null) {
-                d['battery_soc'] = int.tryParse(testRes['battery_capacity'].toString());
-              }
-              if (invPsRes != null) {
-                d['battery_power_dir'] = int.tryParse(invPsRes['battery_power_direction'].toString());
-              }
-            } catch (e) {
-              debugPrint('抓取設備 $sn 電池狀態失敗: $e');
-            }
-          }),
-        );
-
-        final results = await Future.wait<dynamic>([faultFuture, batteryFutures]);
+        final results = await Future.wait<dynamic>([
+          faultFuture,
+          _populateLatestBatteryStatus(devices, snList),
+        ]);
         final StringListMap deviceFaultCodes = _parseFaultCodesMap(results[0] as List);
 
         for (final d in devices) {
@@ -723,6 +847,8 @@ class _DeviceListScreenState extends State<DeviceListScreen> with WidgetsBinding
             child: Text(
               '$mode ($count)',
               textAlign: TextAlign.center,
+              maxLines: 1, // 👈 補上這行：限制單行顯示
+              overflow: TextOverflow.ellipsis, // 👈 補上這行：超出寬度時自動省略不換行
               style: TextStyle(
                 color: isSelected ? Colors.black : Colors.white70,
                 fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
@@ -810,13 +936,30 @@ class _DeviceListScreenState extends State<DeviceListScreen> with WidgetsBinding
     final int onlineCount = _devices.where((d) => d['is_online'] == true).length;
     final int offlineCount = totalCount - onlineCount;
 
+    // 🎯 偵測 iPhone Duo 收折/展開態的右側系統懸浮膠囊邊距 (時間 + Wi-Fi 區)
+    final bool isWideScreen = context.useWideLayout;
+    final double sysRightInset = MediaQuery.viewPaddingOf(context).right;
+    final double padRight = MediaQuery.paddingOf(context).right;
+    final double effectiveRightInset =
+        sysRightInset > padRight ? sysRightInset : padRight;
+    final bool hasFoldedCornerCapsule =
+        !isWideScreen && effectiveRightInset > 0;
+
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: SystemUiOverlayStyle.light,
       child: Scaffold(
         backgroundColor: Colors.black,
         appBar: AppBar(
           systemOverlayStyle: SystemUiOverlayStyle.light,
-          title: const Text('設備列表', style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold)),
+          centerTitle: false,
+          title: const Text(
+            '設備列表',
+            style: TextStyle(
+              color: Colors.white,
+              fontSize: 16,
+              fontWeight: FontWeight.bold,
+            ),
+          ),
           backgroundColor: _kAppBarBg.withValues(alpha: 0.92),
           surfaceTintColor: Colors.transparent,
           elevation: 0,
@@ -838,11 +981,15 @@ class _DeviceListScreenState extends State<DeviceListScreen> with WidgetsBinding
               onPressed: () => showReceiveDeviceDialog(context, () => _reloadDeviceList()),
             ),
             IconButton(
-              icon: Icon(_isAscending ? Icons.sort_by_alpha_rounded : Icons.sort_rounded, color: _kAccentTeal),
+              icon: Icon(
+                _isAscending ? Icons.sort_by_alpha_rounded : Icons.sort_rounded,
+                color: _kAccentTeal,
+              ),
               tooltip: '切換名稱排序',
               onPressed: () => setState(() => _isAscending = !_isAscending),
             ),
-            const SizedBox(width: 4),
+            // 🎯 右側若存在系統狀態膠囊區，自動內縮按鈕群避免重疊
+            SizedBox(width: hasFoldedCornerCapsule ? effectiveRightInset + 4.0 : 4.0),
           ],
         ),
         body: DecoratedBox(
@@ -853,56 +1000,64 @@ class _DeviceListScreenState extends State<DeviceListScreen> with WidgetsBinding
               colors: [_kBgTop, _kBgBottom],
             ),
           ),
-          child: Column(
-            children: [
-              // 1. 曜石黑搜尋列
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16.0, 12.0, 16.0, 8.0),
-                child: TextField(
-                  controller: _searchController,
-                  onChanged: (_) => setState(() {}),
-                  style: const TextStyle(fontSize: 13.5, color: Colors.white),
-                  cursorColor: _kAccentTeal,
-                  decoration: InputDecoration(
-                    hintText: _isAdmin ? '搜尋逆變器名稱、序號、地點或擁有者信箱...' : '搜尋逆變器名稱、序號、安裝地點...',
-                    hintStyle: const TextStyle(color: Colors.white38, fontSize: 12.5),
-                    prefixIcon: const Icon(Icons.search_rounded, color: _kAccentTeal, size: 20),
-                    suffixIcon: _searchController.text.isNotEmpty
-                        ? IconButton(
-                            icon: const Icon(Icons.clear_rounded, size: 17, color: Colors.white54),
-                            onPressed: () {
-                              _searchController.clear();
-                              setState(() {});
-                            },
-                          )
-                        : null,
-                    contentPadding: const EdgeInsets.symmetric(vertical: 11, horizontal: 14),
-                    filled: true,
-                    fillColor: _kInputFillBg,
-                    enabledBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(14),
-                      borderSide: BorderSide(color: Colors.white.withValues(alpha: 0.14)),
-                    ),
-                    focusedBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(14),
-                      borderSide: const BorderSide(color: _kAccentTeal, width: 1.3),
+          child: SafeArea(
+            top: false,
+            bottom: false,
+            // 🎯 自動避開左右硬體安全區（讓搜尋欄右側與「已離線」膠囊不再被右上角時間/Wi-Fi 壓住）
+            left: true,
+            right: true,
+            child: Column(
+              children: [
+                // 1. 曜石黑搜尋列
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16.0, 12.0, 16.0, 8.0),
+                  child: TextField(
+                    controller: _searchController,
+                    onChanged: (_) => setState(() {}),
+                    style: const TextStyle(fontSize: 13.5, color: Colors.white),
+                    cursorColor: _kAccentTeal,
+                    decoration: InputDecoration(
+                      hintText: _isAdmin
+                          ? '搜尋逆變器名稱、序號、地點或擁有者信箱...'
+                          : '搜尋逆變器名稱、序號、安裝地點...',
+                      hintStyle: const TextStyle(color: Colors.white38, fontSize: 12.5),
+                      prefixIcon: const Icon(Icons.search_rounded, color: _kAccentTeal, size: 20),
+                      suffixIcon: _searchController.text.isNotEmpty
+                          ? IconButton(
+                              icon: const Icon(Icons.clear_rounded, size: 17, color: Colors.white54),
+                              onPressed: () {
+                                _searchController.clear();
+                                setState(() {});
+                              },
+                            )
+                          : null,
+                      contentPadding: const EdgeInsets.symmetric(vertical: 11, horizontal: 14),
+                      filled: true,
+                      fillColor: _kInputFillBg,
+                      enabledBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(14),
+                        borderSide: BorderSide(color: Colors.white.withValues(alpha: 0.14)),
+                      ),
+                      focusedBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(14),
+                        borderSide: const BorderSide(color: _kAccentTeal, width: 1.3),
+                      ),
                     ),
                   ),
                 ),
-              ),
 
-              // 2. 連線狀態篩選列
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-                child: Row(
-                  children: [
-                    _buildFilterChip('全部', totalCount),
-                    _buildFilterChip('已連線', onlineCount),
-                    _buildFilterChip('已離線', offlineCount),
-                  ],
+                // 2. 連線狀態篩選列
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                  child: Row(
+                    children: [
+                      _buildFilterChip('全部', totalCount),
+                      _buildFilterChip('已連線', onlineCount),
+                      _buildFilterChip('已離線', offlineCount),
+                    ],
+                  ),
                 ),
-              ),
-              const SizedBox(height: 6),
+                const SizedBox(height: 6),
 
               // 3. 設備卡片網格
               Expanded(
@@ -1047,6 +1202,7 @@ class _DeviceListScreenState extends State<DeviceListScreen> with WidgetsBinding
                                                       child: Image.asset(
                                                         'assets/images/inverter_icon.png',
                                                         fit: BoxFit.contain,
+                                                        cacheWidth: 180, // 👈 新增：限制解碼像素尺寸，省下多卡片原圖 RAM 占用
                                                         errorBuilder: (_, _, _) => const Icon(
                                                           Icons.developer_board_rounded,
                                                           color: _kPrimaryBtnTeal,
@@ -1236,12 +1392,13 @@ class _DeviceListScreenState extends State<DeviceListScreen> with WidgetsBinding
                           },
                         ),
                 ),
-              ),
+              ), // 結束 Expanded
             ],
-          ),
-        ),
-      ),
-    );
+          ), // 結束 Column
+        ), // 👈 新增這行：結束 SafeArea
+      ), // 結束 DecoratedBox
+    ), // 結束 Scaffold
+  ); // 結束 AnnotatedRegion
   }
 
   Widget _buildInfoLine(IconData icon, String text, Color color, {bool bold = false}) {
@@ -1526,9 +1683,11 @@ class _ManageSharesBottomSheetState extends State<ManageSharesBottomSheet> {
                             itemBuilder: (context, index) {
                               final share = _sharedUsers[index];
                               return Container(
-                                margin: const EdgeInsets.only(bottom: 10),
-                                decoration: _obsidianCardDecoration(radius: 14),
-                                child: ListTile(
+                                  margin: const EdgeInsets.only(bottom: 10),
+                                  decoration: _obsidianCardDecoration(radius: 14),
+                                  child: Material(
+                                  type: MaterialType.transparency,
+                                  child: ListTile(
                                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
                                   contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
                                   leading: CircleAvatar(
@@ -1548,9 +1707,10 @@ class _ManageSharesBottomSheetState extends State<ManageSharesBottomSheet> {
                                     onPressed: () => _removeShare(share['share_id'], (share['email'] ?? '').toString()),
                                   ),
                                 ),
-                              );
-                            },
-                          ),
+                              ),
+                            );
+                          },
+                        ),
               ),
             ],
           ),

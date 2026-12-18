@@ -36,6 +36,14 @@ class _NetworkProvisioningScreenState extends State<NetworkProvisioningScreen> {
   
   LuciProvisioningData? _provisioningData;
 
+  @override
+  void dispose() {
+    _dtuIpController.dispose();
+    _dtuSnController.dispose();
+    _inverterSnController.dispose();
+    super.dispose();
+  }
+
   /// 雲端註冊：將逆變器與 DTU 的對應關係寫入 Supabase
   Future<bool> _registerDeviceToCloud(String inverterSn, String dtuSn) async {
     try {

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -9,6 +10,7 @@ import '../utils/audit_logger.dart';
 typedef JsonRecord = Map<String, dynamic>;
 typedef JsonRecordList = List<JsonRecord>;
 typedef JsonRecordLookup = Map<String, JsonRecord>;
+typedef AuthSubscription = StreamSubscription<AuthState>;
 
 // 曜石黑手機版專屬色票
 const Color _kBgTop = Color(0xFF0A0E14);
@@ -22,10 +24,240 @@ const Color _kAccentGreen = Color(0xFF4ADE80);
 const Color _kAccentAmber = Color(0xFFFBBF24);
 const Color _kAccentBlue = Color(0xFF60A5FA);
 const Color _kAccentRed = Color(0xFFF87171);
+const Color _kAccentPurple = Color(0xFFC084FC);
+const Color _kAccentSky = Color(0xFF38BDF8);
+
+// 網頁版深色毛玻璃彈窗共用色票（對齊 web_admin_screen.dart）
+const Color _kGlassDialogBg = Color(0xFF141B24);
+const Color _kGlassSurfaceBg = Color(0xFF1A232E);
+const Color _kGlassInputBg = Color(0xFF0D131A);
+const Color _kGlassTableHeaderBg = Color(0xFF1E2836);
+const Color _kGlassRowEvenBg = Color(0xFF131A23);
+const Color _kGlassRowOddBg = Color(0xFF18212D);
+const Color _kGlassMutedText = Color(0xFF94A3B8);
+
+// 🛡️ 統一判斷例外是否屬於「登入逾期 / 憑證失效 / 未授權」
+bool _isAuthExpiredError(Object error) {
+  final String msg = error.toString().toLowerCase();
+  return msg.contains('jwt') ||
+      msg.contains('401') ||
+      msg.contains('unauthorized') ||
+      msg.contains('not authenticated') ||
+      msg.contains('permission denied') ||
+      msg.contains('invalid claim') ||
+      msg.contains('refresh_token') ||
+      msg.contains('session');
+}
+
+// 🛡️ 判斷是否為退到背景瞬間的暫時性網路中斷（靜默刷新時不顯示紅框）
+bool _isTransientSocketError(Object error) {
+  final String msg = error.toString().toLowerCase();
+  return msg.contains('socketexception') ||
+      msg.contains('connection abort') ||
+      msg.contains('software caused connection abort') ||
+      msg.contains('clientexception') ||
+      msg.contains('failed host lookup');
+}
 
 // ==========================================
-// 📱 1. 手機版（窄版 & 寬版自適應）曜石黑全螢幕監控頁
-//    嚴格限定「系統管理員(root)」存取
+// 📊 網路連線與通訊品質智慧評估模型（手機版 & 網頁版共用）
+// ==========================================
+enum _LinkQualityTier {
+  excellent, // 優良：長連線 ≥30 分鐘且收發應答率 ≥90%
+  good, // 穩定：連線正常觀察中 (5~30 分鐘或應答率 75%~89%)
+  unstable, // 不穩 / 剛重連：未滿 5 分鐘、應答率偏低或佇列堆積
+  serialIssue, // 串口異常：DTU 網路在線但逆變器無回傳 (發多收零)
+  offline, // 離線：未連上 EMQX Broker
+}
+
+class _DtuLinkAssessment {
+  final _LinkQualityTier tier;
+  final String badgeLabel;
+  final String detailReason;
+  final String uptimeShort;
+  final String connectedAtFull;
+  final int recvCount;
+  final int sendCount;
+  final int? replyRatePercent;
+
+  const _DtuLinkAssessment({
+    required this.tier,
+    required this.badgeLabel,
+    required this.detailReason,
+    required this.uptimeShort,
+    required this.connectedAtFull,
+    required this.recvCount,
+    required this.sendCount,
+    this.replyRatePercent,
+  });
+
+  Color get darkColor {
+    switch (tier) {
+      case _LinkQualityTier.excellent:
+        return _kAccentGreen;
+      case _LinkQualityTier.good:
+        return _kAccentTeal;
+      case _LinkQualityTier.unstable:
+        return _kAccentAmber;
+      case _LinkQualityTier.serialIssue:
+        return _kAccentPurple;
+      case _LinkQualityTier.offline:
+        return _kAccentRed;
+    }
+  }
+
+  IconData get signalIcon {
+    switch (tier) {
+      case _LinkQualityTier.excellent:
+        return Icons.signal_cellular_alt_rounded;
+      case _LinkQualityTier.good:
+        return Icons.signal_cellular_alt_2_bar_rounded;
+      case _LinkQualityTier.unstable:
+        return Icons.signal_cellular_alt_1_bar_rounded;
+      case _LinkQualityTier.serialIssue:
+        return Icons.cable_rounded;
+      case _LinkQualityTier.offline:
+        return Icons.signal_cellular_off_rounded;
+    }
+  }
+}
+
+int _toSafeInt(dynamic val) {
+  if (val == null) return 0;
+  if (val is int) return val;
+  if (val is num) return val.toInt();
+  return int.tryParse(val.toString()) ?? 0;
+}
+
+String _formatDateTimeFull(dynamic raw) {
+  if (raw == null) return '--';
+  final DateTime? dt = DateTime.tryParse(raw.toString())?.toLocal();
+  if (dt == null) return raw.toString();
+  return '${dt.year}/${dt.month.toString().padLeft(2, '0')}/${dt.day.toString().padLeft(2, '0')} '
+      '${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')}:${dt.second.toString().padLeft(2, '0')}';
+}
+
+_DtuLinkAssessment _evaluateDtuLinkQuality(JsonRecord? client) {
+  final bool online = client != null && (client['connected'] ?? true) == true;
+  if (!online) {
+    return const _DtuLinkAssessment(
+      tier: _LinkQualityTier.offline,
+      badgeLabel: '離線',
+      detailReason: '目前未與 EMQX Broker 建立連線',
+      uptimeShort: '未連線',
+      connectedAtFull: '--',
+      recvCount: 0,
+      sendCount: 0,
+    );
+  }
+
+  final DateTime? connectedDt =
+      DateTime.tryParse((client['connected_at'] ?? '').toString())?.toLocal();
+  final Duration uptime = connectedDt != null
+      ? DateTime.now().difference(connectedDt)
+      : Duration.zero;
+  final int uptimeMins = uptime.isNegative ? 0 : uptime.inMinutes;
+
+  String uptimeText = '--';
+  if (connectedDt != null) {
+    if (uptime.isNegative || uptime.inSeconds < 60) {
+      uptimeText = '${uptime.isNegative ? 0 : uptime.inSeconds}秒';
+    } else if (uptime.inDays > 0) {
+      uptimeText = '${uptime.inDays}天${uptime.inHours % 24}時';
+    } else if (uptime.inHours > 0) {
+      uptimeText = '${uptime.inHours}時${uptime.inMinutes % 60}分';
+    } else {
+      uptimeText = '${uptime.inMinutes}分';
+    }
+  }
+
+  final int recv = _toSafeInt(client['recv_msg'] ?? client['recv_cnt']);
+  final int send = _toSafeInt(client['send_msg'] ?? client['send_cnt']);
+  final int mqueue = _toSafeInt(client['mqueue_len']);
+  final int inflight = _toSafeInt(client['inflight_cnt']);
+
+  final double? ratio = send > 0 ? (recv / send) : null;
+  final int? ratePct =
+      ratio != null ? (ratio * 100).round().clamp(0, 100) : null;
+
+  // 1. 判定 RS232 串口無回應：雲端已發送 >= 8 筆輪詢，但回傳率低於 30%
+  if (send >= 8 && ratio != null && ratio < 0.30) {
+    return _DtuLinkAssessment(
+      tier: _LinkQualityTier.serialIssue,
+      badgeLabel: '串口異常',
+      detailReason:
+          'DTU 網路在線，但逆變器無回傳資料 (應答率 ${ratePct ?? 0}%)，請檢查 RS232 排線或鮑率',
+      uptimeShort: uptimeText,
+      connectedAtFull: _formatDateTimeFull(client['connected_at']),
+      recvCount: recv,
+      sendCount: send,
+      replyRatePercent: ratePct,
+    );
+  }
+
+  // 2. 判定佇列壅塞或應答率偏低 (< 75%)
+  if (mqueue > 5 ||
+      inflight > 5 ||
+      (send >= 8 && ratio != null && ratio < 0.75)) {
+    return _DtuLinkAssessment(
+      tier: _LinkQualityTier.unstable,
+      badgeLabel: '不穩',
+      detailReason:
+          '封包應答率偏低 (${ratePct ?? 100}%) 或有訊息堆積，現場網路可能存在延遲或掉包',
+      uptimeShort: uptimeText,
+      connectedAtFull: _formatDateTimeFull(client['connected_at']),
+      recvCount: recv,
+      sendCount: send,
+      replyRatePercent: ratePct,
+    );
+  }
+
+  // 3. 剛連線未滿 5 分鐘（剛上電或剛發生瞬斷重連）
+  if (uptimeMins < 5) {
+    return _DtuLinkAssessment(
+      tier: _LinkQualityTier.unstable,
+      badgeLabel: '剛重連',
+      detailReason: '連線未滿 5 分鐘 ($uptimeText)，若頻繁出現代表現場網路有瞬斷重連現象',
+      uptimeShort: uptimeText,
+      connectedAtFull: _formatDateTimeFull(client['connected_at']),
+      recvCount: recv,
+      sendCount: send,
+      replyRatePercent: ratePct,
+    );
+  }
+
+  // 4. 持續連線 >= 30 分鐘且收發對稱 (>= 90%) -> 優良
+  if (uptimeMins >= 30 && (ratio == null || ratio >= 0.90)) {
+    return _DtuLinkAssessment(
+      tier: _LinkQualityTier.excellent,
+      badgeLabel: '優良',
+      detailReason:
+          '已穩定連線 $uptimeText${ratePct != null ? "，封包應答率 $ratePct%" : ""}',
+      uptimeShort: uptimeText,
+      connectedAtFull: _formatDateTimeFull(client['connected_at']),
+      recvCount: recv,
+      sendCount: send,
+      replyRatePercent: ratePct,
+    );
+  }
+
+  // 5. 其餘正常連線狀態 (5~30 分鐘或應答率 75%~89%) -> 穩定
+  return _DtuLinkAssessment(
+    tier: _LinkQualityTier.good,
+    badgeLabel: '穩定',
+    detailReason:
+        '連線正常 ($uptimeText)${ratePct != null ? "，封包應答率 $ratePct%" : ""}',
+    uptimeShort: uptimeText,
+    connectedAtFull: _formatDateTimeFull(client['connected_at']),
+    recvCount: recv,
+    sendCount: send,
+    replyRatePercent: ratePct,
+  );
+}
+
+// ==========================================
+// 📱 1. 手機版（窄版單欄 & 寬版雙欄自適應）曜石黑極簡監控頁
+//    支援「系統管理員(root)」與「系統管理員」存取
 // ==========================================
 class DtuConnectionStatusScreen extends StatefulWidget {
   final String? initialSearchSn;
@@ -40,16 +272,22 @@ class DtuConnectionStatusScreen extends StatefulWidget {
       _DtuConnectionStatusScreenState();
 }
 
-class _DtuConnectionStatusScreenState extends State<DtuConnectionStatusScreen> {
+class _DtuConnectionStatusScreenState extends State<DtuConnectionStatusScreen>
+    with WidgetsBindingObserver {
   late final TextEditingController _searchController;
 
   bool _isCheckingRole = true;
   bool _isVerifiedRoot = false;
   bool _isLoading = true;
   bool _autoRefresh = false;
+  bool _isClosingOnSignOut = false;
+  bool _isAppInForeground = true;
+
   String? _errorMessage;
   String _lastUpdatedStr = '--';
   Timer? _refreshTimer;
+  Timer? _resumeDelayTimer;
+  AuthSubscription? _authSubscription;
 
   String _filterTab = 'all_devices';
   String? _kickingClientId;
@@ -61,31 +299,106 @@ class _DtuConnectionStatusScreenState extends State<DtuConnectionStatusScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _searchController = TextEditingController(
       text: widget.initialSearchSn?.trim() ?? '',
     );
+    _listenAuthState();
     _verifyRootAndLoad();
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _authSubscription?.cancel();
     _refreshTimer?.cancel();
+    _resumeDelayTimer?.cancel();
     _searchController.dispose();
     super.dispose();
   }
 
-  // 🛡️ 第一道防線：進入頁面時直接向 Supabase profiles 核實是否為「系統管理員(root)」
+  void _listenAuthState() {
+    _authSubscription = Supabase.instance.client.auth.onAuthStateChange.listen(
+      (AuthState data) {
+        if (data.event == AuthChangeEvent.signedOut || data.session == null) {
+          _closeOnSessionExpired();
+        }
+      },
+    );
+  }
+
+  void _closeOnSessionExpired() {
+    if (_isClosingOnSignOut || !mounted) return;
+    _isClosingOnSignOut = true;
+    _refreshTimer?.cancel();
+    _resumeDelayTimer?.cancel();
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final NavigatorState nav = Navigator.of(context);
+      if (nav.canPop()) {
+        nav.pop();
+      }
+    });
+  }
+
+  bool _hasActiveSession() {
+    final SupabaseClient supabase = Supabase.instance.client;
+    return supabase.auth.currentSession != null &&
+        supabase.auth.currentUser != null;
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.hidden) {
+      _isAppInForeground = false;
+      _refreshTimer?.cancel();
+      _resumeDelayTimer?.cancel();
+    } else if (state == AppLifecycleState.resumed) {
+      _isAppInForeground = true;
+      if (!_hasActiveSession()) {
+        _closeOnSessionExpired();
+        return;
+      }
+      _resumeDelayTimer?.cancel();
+      _resumeDelayTimer = Timer(const Duration(milliseconds: 1200), () {
+        if (!mounted || !_isAppInForeground) return;
+        if (!_hasActiveSession()) {
+          _closeOnSessionExpired();
+          return;
+        }
+        if (_isVerifiedRoot) {
+          _fetchStatusData(silent: true);
+          if (_autoRefresh) {
+            _startPeriodicTimer();
+          }
+        }
+      });
+    }
+  }
+
+  void _startPeriodicTimer() {
+    _refreshTimer?.cancel();
+    if (!_autoRefresh || !_isVerifiedRoot || !_isAppInForeground) return;
+    _refreshTimer = Timer.periodic(const Duration(seconds: 15), (_) {
+      if (mounted && !_isLoading && _isAppInForeground) {
+        _fetchStatusData(silent: true);
+      }
+    });
+  }
+
   Future<void> _verifyRootAndLoad() async {
+    if (!_hasActiveSession()) {
+      _closeOnSessionExpired();
+      return;
+    }
+
     try {
       final User? user = Supabase.instance.client.auth.currentUser;
       if (user == null) {
-        if (mounted) {
-          setState(() {
-            _isCheckingRole = false;
-            _isVerifiedRoot = false;
-            _isLoading = false;
-          });
-        }
+        _closeOnSessionExpired();
         return;
       }
 
@@ -96,20 +409,24 @@ class _DtuConnectionStatusScreenState extends State<DtuConnectionStatusScreen> {
           .maybeSingle();
 
       final String role = (profile?['role'] ?? '').toString();
-      final bool isRoot = role == '系統管理員(root)';
+      final bool isAdmin = role.contains('系統管理員') || role == 'admin';
 
       if (!mounted) return;
       setState(() {
         _isCheckingRole = false;
-        _isVerifiedRoot = isRoot;
+        _isVerifiedRoot = isAdmin;
       });
 
-      if (isRoot) {
+      if (isAdmin) {
         await _fetchStatusData();
       } else {
         setState(() => _isLoading = false);
       }
     } catch (e) {
+      if (!_hasActiveSession() || _isAuthExpiredError(e)) {
+        _closeOnSessionExpired();
+        return;
+      }
       if (mounted) {
         setState(() {
           _isCheckingRole = false;
@@ -125,16 +442,18 @@ class _DtuConnectionStatusScreenState extends State<DtuConnectionStatusScreen> {
     _refreshTimer?.cancel();
     setState(() => _autoRefresh = enabled);
     if (enabled && _isVerifiedRoot) {
-      _refreshTimer = Timer.periodic(const Duration(seconds: 15), (_) {
-        if (mounted && !_isLoading) {
-          _fetchStatusData(silent: true);
-        }
-      });
+      _startPeriodicTimer();
     }
   }
 
   Future<void> _fetchStatusData({bool silent = false}) async {
-    if (!_isVerifiedRoot) return;
+    if (!_isVerifiedRoot || _isClosingOnSignOut) return;
+
+    if (!_hasActiveSession()) {
+      _closeOnSessionExpired();
+      return;
+    }
+
     if (!silent && mounted) {
       setState(() {
         _isLoading = true;
@@ -149,7 +468,7 @@ class _DtuConnectionStatusScreenState extends State<DtuConnectionStatusScreen> {
         supabase.rpc('get_all_devices_admin'),
         supabase.functions.invoke(
           'emqx-client-status',
-          body: {'action': 'list', 'root_only': true},
+          body: {'action': 'list'},
         ),
       ]);
 
@@ -158,6 +477,11 @@ class _DtuConnectionStatusScreenState extends State<DtuConnectionStatusScreen> {
       final dynamic fnData = fnRes.data is String
           ? jsonDecode(fnRes.data as String)
           : fnRes.data;
+
+      if (fnRes.status == 401 || fnRes.status == 403) {
+        _closeOnSessionExpired();
+        return;
+      }
 
       if (fnRes.status != 200 ||
           fnData is! Map ||
@@ -211,6 +535,16 @@ class _DtuConnectionStatusScreenState extends State<DtuConnectionStatusScreen> {
       }
     } catch (e) {
       debugPrint('手機版讀取 EMQX 狀態失敗: $e');
+      if (!_hasActiveSession() || _isAuthExpiredError(e)) {
+        _closeOnSessionExpired();
+        return;
+      }
+      if (silent &&
+          (!_isAppInForeground || _isTransientSocketError(e)) &&
+          _registeredDevices.isNotEmpty) {
+        if (mounted) setState(() => _isLoading = false);
+        return;
+      }
       if (mounted) {
         setState(() {
           _errorMessage = e.toString().replaceAll('Exception: ', '');
@@ -228,11 +562,16 @@ class _DtuConnectionStatusScreenState extends State<DtuConnectionStatusScreen> {
         SnackBar(
           content: Text(
             msg,
-            style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600),
+            style: const TextStyle(
+              color: Colors.white,
+              fontWeight: FontWeight.w600,
+            ),
           ),
           backgroundColor: bgColor,
           behavior: SnackBarBehavior.floating,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(10),
+          ),
           duration: const Duration(seconds: 2),
         ),
       );
@@ -240,61 +579,93 @@ class _DtuConnectionStatusScreenState extends State<DtuConnectionStatusScreen> {
 
   Future<void> _kickClient(String clientId) async {
     if (!_isVerifiedRoot) return;
+    if (!_hasActiveSession()) {
+      _closeOnSessionExpired();
+      return;
+    }
 
     final bool? confirm = await showDialog<bool>(
       context: context,
-      builder: (BuildContext ctx) => AlertDialog(
-        backgroundColor: const Color(0xFF141B24),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(20),
-          side: BorderSide(color: _kAccentRed.withValues(alpha: 0.45), width: 1.2),
-        ),
-        title: const Row(
-          children: [
-            Icon(Icons.link_off_rounded, color: _kAccentRed, size: 22),
-            SizedBox(width: 8),
-            Expanded(
-              child: Text(
-                '強制斷線重連確認',
-                style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 16),
+      builder: (BuildContext ctx) => BackdropFilter(
+        filter: ImageFilter.blur(sigmaX: 10, sigmaY: 10),
+        child: AlertDialog(
+          backgroundColor: _kGlassDialogBg.withValues(alpha: 0.95),
+          elevation: 0,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(16),
+            side: BorderSide(
+              color: _kAccentRed.withValues(alpha: 0.45),
+              width: 1.2,
+            ),
+          ),
+          title: const Row(
+            children: [
+              Icon(Icons.link_off_rounded, color: _kAccentRed, size: 20),
+              SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  '重置連線確認',
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontWeight: FontWeight.bold,
+                    fontSize: 16,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          content: Text(
+            '確定中斷「$clientId」並讓設備自動重連？',
+            style: const TextStyle(
+              fontSize: 13,
+              height: 1.45,
+              color: Colors.white70,
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('取消', style: TextStyle(color: Colors.white54)),
+            ),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: Colors.redAccent,
+                elevation: 0,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(8),
+                ),
+              ),
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text(
+                '確定重連',
+                style: TextStyle(
+                  color: Colors.white,
+                  fontWeight: FontWeight.bold,
+                ),
               ),
             ),
           ],
         ),
-        content: Text(
-          '確定要強制踢除 Client「$clientId」目前的 MQTT 連線嗎？\n\n踢除後，若現場 DTU 電源與網路正常，將於數秒內自動重新握手連線。',
-          style: const TextStyle(fontSize: 13, height: 1.5, color: Colors.white70),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('取消', style: TextStyle(color: Colors.white54)),
-          ),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(
-              backgroundColor: Colors.redAccent,
-              elevation: 0,
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-            ),
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text(
-              '確定踢除',
-              style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
-            ),
-          ),
-        ],
       ),
     );
 
     if (confirm != true) return;
+    if (!_hasActiveSession()) {
+      _closeOnSessionExpired();
+      return;
+    }
 
     setState(() => _kickingClientId = clientId);
     try {
       final FunctionResponse res =
           await Supabase.instance.client.functions.invoke(
         'emqx-client-status',
-        body: {'action': 'kick', 'clientid': clientId, 'root_only': true},
+        body: {'action': 'kick', 'clientid': clientId},
       );
+      if (res.status == 401 || res.status == 403) {
+        _closeOnSessionExpired();
+        return;
+      }
       final dynamic data = res.data is String
           ? jsonDecode(res.data as String)
           : res.data;
@@ -304,49 +675,34 @@ class _DtuConnectionStatusScreenState extends State<DtuConnectionStatusScreen> {
 
       await logUserAction(
         '踢除MQTT連線',
-        details: 'root管理員於手機App重置了 Client ($clientId) 連線',
+        details: '管理員於手機App重置了 Client ($clientId) 連線',
       );
       _showDarkSnackBar('${data['message']}');
       await Future.delayed(const Duration(milliseconds: 800));
       await _fetchStatusData(silent: true);
     } catch (e) {
+      if (!_hasActiveSession() || _isAuthExpiredError(e)) {
+        _closeOnSessionExpired();
+        return;
+      }
       _showDarkSnackBar('操作失敗: $e', bgColor: Colors.redAccent);
     } finally {
       if (mounted) setState(() => _kickingClientId = null);
     }
   }
 
-  String _formatEmqxTime(dynamic raw) {
-    if (raw == null) return '--';
-    final DateTime? dt = DateTime.tryParse(raw.toString())?.toLocal();
-    if (dt == null) return raw.toString();
-    return '${dt.month.toString().padLeft(2, '0')}/${dt.day.toString().padLeft(2, '0')} '
-        '${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')}:${dt.second.toString().padLeft(2, '0')}';
-  }
-
-  String _formatDurationSince(dynamic raw) {
-    if (raw == null) return '';
-    final DateTime? dt = DateTime.tryParse(raw.toString())?.toLocal();
-    if (dt == null) return '';
-    final Duration diff = DateTime.now().difference(dt);
-    if (diff.isNegative) return '剛剛';
-    if (diff.inDays > 0) return '已連線 ${diff.inDays}天 ${diff.inHours % 24}小時';
-    if (diff.inHours > 0) return '已連線 ${diff.inHours}小時 ${diff.inMinutes % 60}分';
-    return '已連線 ${diff.inMinutes}分 ${diff.inSeconds % 60}秒';
-  }
-
   BoxDecoration _darkCardDecoration({Color? borderColor}) {
     return BoxDecoration(
       color: _kDarkCardBg.withValues(alpha: 0.78),
-      borderRadius: BorderRadius.circular(16),
+      borderRadius: BorderRadius.circular(14),
       border: Border.all(
-        color: borderColor ?? Colors.white.withValues(alpha: 0.14),
+        color: borderColor ?? Colors.white.withValues(alpha: 0.12),
       ),
       boxShadow: [
         BoxShadow(
-          color: Colors.black.withValues(alpha: 0.32),
-          blurRadius: 12,
-          offset: const Offset(0, 4),
+          color: Colors.black.withValues(alpha: 0.28),
+          blurRadius: 10,
+          offset: const Offset(0, 3),
         ),
       ],
     );
@@ -360,14 +716,18 @@ class _DtuConnectionStatusScreenState extends State<DtuConnectionStatusScreen> {
   }) {
     final bool isSelected = _filterTab == tabKey;
     return Padding(
-      padding: const EdgeInsets.only(right: 8.0),
+      padding: const EdgeInsets.only(right: 6.0),
       child: ChoiceChip(
+        visualDensity: VisualDensity.compact,
+        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        labelPadding: const EdgeInsets.symmetric(horizontal: 4),
         label: Text(
           '$label ($count)',
+          maxLines: 1,
           style: TextStyle(
             color: isSelected ? Colors.black : Colors.white70,
             fontWeight: FontWeight.bold,
-            fontSize: 12,
+            fontSize: 11.5,
           ),
         ),
         selected: isSelected,
@@ -375,12 +735,70 @@ class _DtuConnectionStatusScreenState extends State<DtuConnectionStatusScreen> {
         backgroundColor: _kDarkCardBg.withValues(alpha: 0.8),
         showCheckmark: false,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(20),
+          borderRadius: BorderRadius.circular(10),
           side: BorderSide(
-            color: isSelected ? activeColor : Colors.white.withValues(alpha: 0.14),
+            color: isSelected
+                ? activeColor
+                : Colors.white.withValues(alpha: 0.14),
           ),
         ),
         onSelected: (_) => setState(() => _filterTab = tabKey),
+      ),
+    );
+  }
+
+  Widget _buildDarkSearchField() {
+    return TextField(
+      controller: _searchController,
+      onChanged: (_) => setState(() {}),
+      style: const TextStyle(color: Colors.white, fontSize: 13),
+      cursorColor: _kAccentTeal,
+      decoration: InputDecoration(
+        hintText: '搜尋序號、名稱、IP...',
+        hintStyle: const TextStyle(color: Colors.white38, fontSize: 12),
+        prefixIcon: const Icon(
+          Icons.search_rounded,
+          color: _kAccentTeal,
+          size: 18,
+        ),
+        prefixIconConstraints: const BoxConstraints(
+          minWidth: 36,
+          minHeight: 34,
+        ),
+        suffixIcon: _searchController.text.isNotEmpty
+            ? IconButton(
+                visualDensity: VisualDensity.compact,
+                icon: const Icon(
+                  Icons.clear_rounded,
+                  size: 16,
+                  color: Colors.white54,
+                ),
+                onPressed: () {
+                  _searchController.clear();
+                  setState(() {});
+                },
+              )
+            : null,
+        isDense: true,
+        contentPadding: const EdgeInsets.symmetric(
+          vertical: 9,
+          horizontal: 12,
+        ),
+        filled: true,
+        fillColor: _kInputFillBg,
+        enabledBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(11),
+          borderSide: BorderSide(
+            color: Colors.white.withValues(alpha: 0.14),
+          ),
+        ),
+        focusedBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(11),
+          borderSide: const BorderSide(
+            color: _kAccentTeal,
+            width: 1.3,
+          ),
+        ),
       ),
     );
   }
@@ -404,33 +822,57 @@ class _DtuConnectionStatusScreenState extends State<DtuConnectionStatusScreen> {
         backgroundColor: Colors.black,
         appBar: AppBar(
           systemOverlayStyle: SystemUiOverlayStyle.light,
-          title: const Text(
-            'DTU連線狀態 (root)',
-            style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold),
+          titleSpacing: 4,
+          title: Row(
+            children: [
+              const Text(
+                'DTU 連線狀況',
+                style: TextStyle(
+                  color: Colors.white,
+                  fontSize: 15.5,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+              if (_isVerifiedRoot && _lastUpdatedStr != '--') ...[
+                const SizedBox(width: 8),
+                Text(
+                  _lastUpdatedStr,
+                  style: const TextStyle(
+                    color: Colors.white38,
+                    fontSize: 11,
+                    fontWeight: FontWeight.normal,
+                  ),
+                ),
+              ],
+            ],
           ),
           backgroundColor: _kAppBarBg.withValues(alpha: 0.94),
           surfaceTintColor: Colors.transparent,
           elevation: 0,
           leading: IconButton(
-            icon: const Icon(Icons.arrow_back_ios_new_rounded, size: 17, color: Colors.white),
+            icon: const Icon(
+              Icons.arrow_back_ios_new_rounded,
+              size: 17,
+              color: Colors.white,
+            ),
             onPressed: () => Navigator.pop(context),
           ),
           actions: [
             if (_isVerifiedRoot) ...[
               Tooltip(
-                message: _autoRefresh ? '已開啟 15 秒自動刷新' : '點擊開啟 15 秒自動刷新',
+                message: _autoRefresh ? '已開啟 15 秒自動刷新' : '開啟 15 秒自動刷新',
                 child: InkWell(
-                  borderRadius: BorderRadius.circular(16),
+                  borderRadius: BorderRadius.circular(14),
                   onTap: () => _toggleAutoRefresh(!_autoRefresh),
                   child: Container(
-                    margin: const EdgeInsets.symmetric(vertical: 11),
-                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    margin: const EdgeInsets.symmetric(vertical: 12),
+                    padding: const EdgeInsets.symmetric(horizontal: 9),
                     alignment: Alignment.center,
                     decoration: BoxDecoration(
                       color: _autoRefresh
                           ? _kAccentTeal.withValues(alpha: 0.18)
                           : Colors.white.withValues(alpha: 0.06),
-                      borderRadius: BorderRadius.circular(14),
+                      borderRadius: BorderRadius.circular(12),
                       border: Border.all(
                         color: _autoRefresh ? _kAccentTeal : Colors.white24,
                       ),
@@ -440,14 +882,14 @@ class _DtuConnectionStatusScreenState extends State<DtuConnectionStatusScreen> {
                       children: [
                         Icon(
                           Icons.autorenew_rounded,
-                          size: 14,
+                          size: 13.5,
                           color: _autoRefresh ? _kAccentTeal : Colors.white54,
                         ),
-                        const SizedBox(width: 4),
+                        const SizedBox(width: 3),
                         Text(
-                          '15s',
+                          '15秒',
                           style: TextStyle(
-                            fontSize: 11.5,
+                            fontSize: 11,
                             fontWeight: FontWeight.bold,
                             color: _autoRefresh ? _kAccentTeal : Colors.white54,
                           ),
@@ -458,17 +900,25 @@ class _DtuConnectionStatusScreenState extends State<DtuConnectionStatusScreen> {
                 ),
               ),
               IconButton(
-                tooltip: '立即刷新',
+                tooltip: '刷新',
+                visualDensity: VisualDensity.compact,
                 icon: _isLoading
                     ? const SizedBox(
-                        width: 17,
-                        height: 17,
-                        child: CircularProgressIndicator(color: _kAccentTeal, strokeWidth: 2),
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(
+                          color: _kAccentTeal,
+                          strokeWidth: 2,
+                        ),
                       )
-                    : const Icon(Icons.refresh_rounded, color: _kAccentTeal),
+                    : const Icon(
+                        Icons.refresh_rounded,
+                        color: _kAccentTeal,
+                        size: 20,
+                      ),
                 onPressed: _isLoading ? null : () => _fetchStatusData(),
               ),
-              const SizedBox(width: 4),
+              const SizedBox(width: 6),
             ],
           ],
         ),
@@ -482,34 +932,34 @@ class _DtuConnectionStatusScreenState extends State<DtuConnectionStatusScreen> {
           ),
           child: SafeArea(
             child: _isCheckingRole
-                ? const Center(child: CircularProgressIndicator(color: _kAccentTeal))
+                ? const Center(
+                    child: CircularProgressIndicator(color: _kAccentTeal),
+                  )
                 : !_isVerifiedRoot
                     ? Center(
                         child: Padding(
                           padding: const EdgeInsets.all(24.0),
                           child: Container(
-                            padding: const EdgeInsets.all(24),
+                            padding: const EdgeInsets.all(22),
                             decoration: _darkCardDecoration(
                               borderColor: _kAccentRed.withValues(alpha: 0.45),
                             ),
                             child: const Column(
                               mainAxisSize: MainAxisSize.min,
                               children: [
-                                Icon(Icons.gpp_bad_rounded, color: _kAccentRed, size: 46),
-                                SizedBox(height: 12),
+                                Icon(
+                                  Icons.gpp_bad_rounded,
+                                  color: _kAccentRed,
+                                  size: 42,
+                                ),
+                                SizedBox(height: 10),
                                 Text(
-                                  '存取遭拒：僅限系統管理員(root)',
+                                  '僅限系統管理員存取',
                                   style: TextStyle(
                                     color: Colors.white,
-                                    fontSize: 15.5,
+                                    fontSize: 15,
                                     fontWeight: FontWeight.bold,
                                   ),
-                                ),
-                                SizedBox(height: 8),
-                                Text(
-                                  '此功能涉及全站 EMQX MQTT Broker 連線狀態與斷線控制，僅開放 root 權限帳號使用。',
-                                  textAlign: TextAlign.center,
-                                  style: TextStyle(color: Colors.white60, fontSize: 12.5, height: 1.5),
                                 ),
                               ],
                             ),
@@ -519,141 +969,146 @@ class _DtuConnectionStatusScreenState extends State<DtuConnectionStatusScreen> {
                     : Align(
                         alignment: Alignment.topCenter,
                         child: ConstrainedBox(
-                          constraints: const BoxConstraints(maxWidth: 960),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              // 1. 搜尋列與最後更新時間
-                              Padding(
-                                padding: const EdgeInsets.fromLTRB(16, 12, 16, 6),
-                                child: Row(
-                                  children: [
-                                    Expanded(
-                                      child: TextField(
-                                        controller: _searchController,
-                                        onChanged: (_) => setState(() {}),
-                                        style: const TextStyle(color: Colors.white, fontSize: 13.5),
-                                        cursorColor: _kAccentTeal,
-                                        decoration: InputDecoration(
-                                          hintText: '搜尋 Client ID(SN)、設備名、IP、信箱...',
-                                          hintStyle: const TextStyle(color: Colors.white38, fontSize: 12.5),
-                                          prefixIcon: const Icon(Icons.search_rounded, color: _kAccentTeal, size: 19),
-                                          suffixIcon: _searchController.text.isNotEmpty
-                                              ? IconButton(
-                                                  tooltip: '清除搜尋條件（檢視全站）',
-                                                  icon: const Icon(Icons.clear_rounded, size: 17, color: Colors.white54),
-                                                  onPressed: () {
-                                                    _searchController.clear();
-                                                    setState(() {});
-                                                  },
-                                                )
-                                              : null,
-                                          isDense: true,
-                                          contentPadding: const EdgeInsets.symmetric(vertical: 11, horizontal: 14),
-                                          filled: true,
-                                          fillColor: _kInputFillBg,
-                                          enabledBorder: OutlineInputBorder(
-                                            borderRadius: BorderRadius.circular(13),
-                                            borderSide: BorderSide(color: Colors.white.withValues(alpha: 0.14)),
+                          constraints: const BoxConstraints(maxWidth: 1040),
+                          child: LayoutBuilder(
+                            builder: (
+                              BuildContext context,
+                              BoxConstraints constraints,
+                            ) {
+                              final bool isWideScreen =
+                                  constraints.maxWidth >= 700;
+
+                              final List<Widget> filterChips = [
+                                _buildDarkFilterChip(
+                                  tabKey: 'all_devices',
+                                  label: '全部',
+                                  count: totalRegistered,
+                                  activeColor: _kAccentTeal,
+                                ),
+                                _buildDarkFilterChip(
+                                  tabKey: 'online_devices',
+                                  label: '在線',
+                                  count: onlineRegistered,
+                                  activeColor: _kAccentGreen,
+                                ),
+                                _buildDarkFilterChip(
+                                  tabKey: 'offline_devices',
+                                  label: '離線',
+                                  count: offlineRegistered,
+                                  activeColor: _kAccentRed,
+                                ),
+                                _buildDarkFilterChip(
+                                  tabKey: 'other_clients',
+                                  label: '其他',
+                                  count: otherCount,
+                                  activeColor: _kAccentBlue,
+                                ),
+                              ];
+
+                              return Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  if (isWideScreen)
+                                    Padding(
+                                      padding: const EdgeInsets.fromLTRB(
+                                        16,
+                                        12,
+                                        16,
+                                        8,
+                                      ),
+                                      child: Row(
+                                        children: [
+                                          ...filterChips,
+                                          const Spacer(),
+                                          SizedBox(
+                                            width: 260,
+                                            child: _buildDarkSearchField(),
                                           ),
-                                          focusedBorder: OutlineInputBorder(
-                                            borderRadius: BorderRadius.circular(13),
-                                            borderSide: const BorderSide(color: _kAccentTeal, width: 1.3),
-                                          ),
-                                        ),
+                                        ],
+                                      ),
+                                    )
+                                  else ...[
+                                    Padding(
+                                      padding: const EdgeInsets.fromLTRB(
+                                        16,
+                                        10,
+                                        16,
+                                        6,
+                                      ),
+                                      child: _buildDarkSearchField(),
+                                    ),
+                                    Padding(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 16,
+                                        vertical: 2,
+                                      ),
+                                      child: SingleChildScrollView(
+                                        scrollDirection: Axis.horizontal,
+                                        child: Row(children: filterChips),
                                       ),
                                     ),
+                                    const SizedBox(height: 4),
                                   ],
-                                ),
-                              ),
-
-                              // 2. 橫向捲動狀態篩選列 + 更新時間
-                              Padding(
-                                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-                                child: SingleChildScrollView(
-                                  scrollDirection: Axis.horizontal,
-                                  child: Row(
-                                    children: [
-                                      _buildDarkFilterChip(
-                                        tabKey: 'all_devices',
-                                        label: '全部設備',
-                                        count: totalRegistered,
-                                        activeColor: _kAccentTeal,
+                                  if (_errorMessage != null)
+                                    Padding(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 16,
+                                        vertical: 4,
                                       ),
-                                      _buildDarkFilterChip(
-                                        tabKey: 'online_devices',
-                                        label: '在線',
-                                        count: onlineRegistered,
-                                        activeColor: _kAccentGreen,
-                                      ),
-                                      _buildDarkFilterChip(
-                                        tabKey: 'offline_devices',
-                                        label: '離線',
-                                        count: offlineRegistered,
-                                        activeColor: _kAccentRed,
-                                      ),
-                                      _buildDarkFilterChip(
-                                        tabKey: 'other_clients',
-                                        label: '其他 Client',
-                                        count: otherCount,
-                                        activeColor: _kAccentBlue,
-                                      ),
-                                      const SizedBox(width: 6),
-                                      Text(
-                                        '更新: $_lastUpdatedStr',
-                                        style: const TextStyle(color: Colors.white38, fontSize: 11),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ),
-
-                              if (_errorMessage != null)
-                                Padding(
-                                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-                                  child: Container(
-                                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                                    decoration: BoxDecoration(
-                                      color: _kAccentRed.withValues(alpha: 0.12),
-                                      borderRadius: BorderRadius.circular(12),
-                                      border: Border.all(color: _kAccentRed.withValues(alpha: 0.4)),
-                                    ),
-                                    child: Row(
-                                      children: [
-                                        const Icon(Icons.error_outline_rounded, color: _kAccentRed, size: 18),
-                                        const SizedBox(width: 8),
-                                        Expanded(
-                                          child: Text(
-                                            '連線讀取異常：$_errorMessage',
-                                            style: const TextStyle(color: Color(0xFFFCA5A5), fontSize: 12),
+                                      child: Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 12,
+                                          vertical: 8,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: _kAccentRed.withValues(
+                                            alpha: 0.12,
+                                          ),
+                                          borderRadius:
+                                              BorderRadius.circular(10),
+                                          border: Border.all(
+                                            color: _kAccentRed.withValues(
+                                              alpha: 0.4,
+                                            ),
                                           ),
                                         ),
-                                      ],
+                                        child: Text(
+                                          '讀取異常：$_errorMessage',
+                                          maxLines: 2,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(
+                                            color: Color(0xFFFCA5A5),
+                                            fontSize: 12,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  Expanded(
+                                    child: RefreshIndicator(
+                                      color: _kAccentTeal,
+                                      backgroundColor: _kDarkCardBg,
+                                      onRefresh: () =>
+                                          _fetchStatusData(silent: true),
+                                      child: _isLoading
+                                          ? const Center(
+                                              child: CircularProgressIndicator(
+                                                color: _kAccentTeal,
+                                              ),
+                                            )
+                                          : _filterTab == 'other_clients'
+                                              ? _buildMobileOtherClientsList(
+                                                  query,
+                                                  isWideScreen,
+                                                )
+                                              : _buildMobileRegisteredList(
+                                                  query,
+                                                  isWideScreen,
+                                                ),
                                     ),
                                   ),
-                                ),
-
-                              const SizedBox(height: 4),
-
-                              // 3. 自適應清單主體（支援手機窄版單欄卡片 & 摺疊展開寬版多欄對齊）
-                              Expanded(
-                                child: RefreshIndicator(
-                                  color: _kAccentTeal,
-                                  backgroundColor: _kDarkCardBg,
-                                  onRefresh: () => _fetchStatusData(silent: true),
-                                  child: _isLoading
-                                      ? const Center(child: CircularProgressIndicator(color: _kAccentTeal))
-                                      : LayoutBuilder(
-                                          builder: (BuildContext context, BoxConstraints constraints) {
-                                            final bool isWideScreen = constraints.maxWidth >= 700;
-                                            return _filterTab == 'other_clients'
-                                                ? _buildMobileOtherClientsList(query, isWideScreen)
-                                                : _buildMobileRegisteredList(query, isWideScreen);
-                                          },
-                                        ),
-                                ),
-                              ),
-                            ],
+                                ],
+                              );
+                            },
                           ),
                         ),
                       ),
@@ -686,8 +1141,10 @@ class _DtuConnectionStatusScreenState extends State<DtuConnectionStatusScreen> {
     }).toList();
 
     filtered.sort((JsonRecord a, JsonRecord b) {
-      final bool aOnline = _emqxClientsById.containsKey((a['sn'] ?? '').toString());
-      final bool bOnline = _emqxClientsById.containsKey((b['sn'] ?? '').toString());
+      final bool aOnline =
+          _emqxClientsById.containsKey((a['sn'] ?? '').toString());
+      final bool bOnline =
+          _emqxClientsById.containsKey((b['sn'] ?? '').toString());
       if (aOnline != bOnline) return aOnline ? -1 : 1;
       return (a['name'] ?? '').toString().compareTo((b['name'] ?? '').toString());
     });
@@ -698,7 +1155,7 @@ class _DtuConnectionStatusScreenState extends State<DtuConnectionStatusScreen> {
           SizedBox(height: 120),
           Center(
             child: Text(
-              '查無符合條件的 DTU / 設備連線紀錄',
+              '無符合條件的設備',
               style: TextStyle(color: Colors.white38, fontSize: 13.5),
             ),
           ),
@@ -706,15 +1163,14 @@ class _DtuConnectionStatusScreenState extends State<DtuConnectionStatusScreen> {
       );
     }
 
-    // 摺疊機展開寬版 / 平板橫向：採用雙欄網格緊湊排列，視野更開闊
     if (isWideScreen) {
       return GridView.builder(
-        padding: const EdgeInsets.fromLTRB(16, 6, 16, 24),
+        padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
         gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-          maxCrossAxisExtent: 480,
-          mainAxisExtent: 196,
-          crossAxisSpacing: 14,
-          mainAxisSpacing: 14,
+          maxCrossAxisExtent: 500,
+          mainAxisExtent: 174,
+          crossAxisSpacing: 12,
+          mainAxisSpacing: 12,
         ),
         itemCount: filtered.length,
         itemBuilder: (BuildContext context, int index) {
@@ -723,11 +1179,10 @@ class _DtuConnectionStatusScreenState extends State<DtuConnectionStatusScreen> {
       );
     }
 
-    // 手機直向窄版：單欄曜石黑卡片列表
     return ListView.separated(
-      padding: const EdgeInsets.fromLTRB(16, 6, 16, 24),
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
       itemCount: filtered.length,
-      separatorBuilder: (_, _) => const SizedBox(height: 12),
+      separatorBuilder: (_, _) => const SizedBox(height: 10),
       itemBuilder: (BuildContext context, int index) {
         return _buildMobileDeviceStatusCard(filtered[index]);
       },
@@ -744,167 +1199,196 @@ class _DtuConnectionStatusScreenState extends State<DtuConnectionStatusScreen> {
     final JsonRecord? client = _emqxClientsById[sn];
     final bool emqxOnline =
         client != null && (client['connected'] ?? true) == true;
+    final _DtuLinkAssessment quality = _evaluateDtuLinkQuality(client);
 
     final String ipAddr = client != null
         ? '${client['ip_address'] ?? '--'}:${client['port'] ?? ''}'
         : '--';
-    final String keepAlive = client != null ? '${client['keepalive'] ?? '--'}s' : '--';
-    final String connectedAt =
-        client != null ? _formatEmqxTime(client['connected_at']) : '未連上 EMQX Broker';
-    final String uptimeStr =
-        client != null ? _formatDurationSince(client['connected_at']) : '';
-    final dynamic recvCnt = client?['recv_msg'] ?? client?['recv_cnt'];
-    final dynamic sendCnt = client?['send_msg'] ?? client?['send_cnt'];
-    final String trafficInfo =
-        (client != null && (recvCnt != null || sendCnt != null))
-            ? '收:${recvCnt ?? 0} / 發:${sendCnt ?? 0}'
-            : uptimeStr;
+    final String keepAlive =
+        client != null ? '${client['keepalive'] ?? '--'}s' : '--';
+    final String rateSuffix = quality.replyRatePercent != null
+        ? ' (${quality.replyRatePercent}%)'
+        : '';
 
-    final Color statusColor = emqxOnline ? _kAccentGreen : _kAccentRed;
+    final Color qColor = quality.darkColor;
     final bool isKicking = _kickingClientId == sn;
 
     return Container(
-      padding: const EdgeInsets.all(14),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
       decoration: _darkCardDecoration(
         borderColor: emqxOnline
-            ? _kAccentTeal.withValues(alpha: 0.28)
-            : Colors.white.withValues(alpha: 0.12),
+            ? qColor.withValues(alpha: 0.30)
+            : Colors.white.withValues(alpha: 0.10),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          // 頂部：設備名稱 + EMQX 在線/離線膠囊
           Row(
             children: [
               Container(
-                width: 8.5,
-                height: 8.5,
+                width: 7.5,
+                height: 7.5,
                 decoration: BoxDecoration(
-                  color: statusColor,
+                  color: qColor,
                   shape: BoxShape.circle,
-                  boxShadow: [
-                    BoxShadow(
-                      color: statusColor.withValues(alpha: 0.6),
-                      blurRadius: 5,
-                      spreadRadius: 0.8,
-                    ),
-                  ],
                 ),
               ),
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
                   devName,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: const TextStyle(
                     color: Colors.white,
-                    fontSize: 14.5,
+                    fontSize: 14,
                     fontWeight: FontWeight.bold,
                   ),
-                  overflow: TextOverflow.ellipsis,
                 ),
               ),
               if (emqxOnline != dbOnline)
                 Padding(
                   padding: const EdgeInsets.only(right: 6),
                   child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 5,
+                      vertical: 1.5,
+                    ),
                     decoration: BoxDecoration(
                       color: _kAccentAmber.withValues(alpha: 0.14),
-                      borderRadius: BorderRadius.circular(5),
-                      border: Border.all(color: _kAccentAmber.withValues(alpha: 0.45)),
+                      borderRadius: BorderRadius.circular(4),
+                      border: Border.all(
+                        color: _kAccentAmber.withValues(alpha: 0.45),
+                      ),
                     ),
                     child: Text(
                       dbOnline ? 'DB:在線' : 'DB:離線',
+                      maxLines: 1,
                       style: const TextStyle(
                         color: _kAccentAmber,
-                        fontSize: 10,
+                        fontSize: 9.5,
                         fontWeight: FontWeight.bold,
                       ),
                     ),
                   ),
                 ),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                decoration: BoxDecoration(
-                  color: statusColor.withValues(alpha: 0.14),
-                  borderRadius: BorderRadius.circular(6),
-                  border: Border.all(color: statusColor.withValues(alpha: 0.45)),
-                ),
-                child: Text(
-                  emqxOnline ? 'EMQX 在線' : 'EMQX 離線',
-                  style: TextStyle(
-                    color: statusColor,
-                    fontSize: 11,
-                    fontWeight: FontWeight.bold,
+              Tooltip(
+                message: quality.detailReason,
+                triggerMode: TooltipTriggerMode.tap,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 7,
+                    vertical: 2.5,
+                  ),
+                  decoration: BoxDecoration(
+                    color: qColor.withValues(alpha: 0.14),
+                    borderRadius: BorderRadius.circular(6),
+                    border: Border.all(color: qColor.withValues(alpha: 0.45)),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(quality.signalIcon, size: 12, color: qColor),
+                      const SizedBox(width: 4),
+                      Text(
+                        emqxOnline ? quality.badgeLabel : '離線',
+                        maxLines: 1,
+                        style: TextStyle(
+                          color: qColor,
+                          fontSize: 11,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ],
                   ),
                 ),
               ),
             ],
           ),
-          const SizedBox(height: 10),
-
-          // 中段：Client ID(SN) / DTU SN / 擁有者 / IP 與連線時間
+          const SizedBox(height: 6),
           _buildDarkMetaRow(
             Icons.qr_code_rounded,
-            'Client ID: $sn   |   DTU: $dtuSn',
+            '$sn  ·  $dtuSn',
             Colors.white70,
             monospace: true,
           ),
-          const SizedBox(height: 4),
+          const SizedBox(height: 3),
           _buildDarkMetaRow(
             Icons.person_outline_rounded,
-            '擁有者: $ownerEmail',
+            ownerEmail,
             _kAccentAmber,
           ),
-          const SizedBox(height: 4),
+          const SizedBox(height: 3),
           _buildDarkMetaRow(
             Icons.public_rounded,
-            emqxOnline ? 'IP: $ipAddr   |   心跳: $keepAlive' : '目前未建立 MQTT 連線',
+            emqxOnline ? '$ipAddr  (心跳 $keepAlive)' : '未連線',
             emqxOnline ? _kAccentTeal : Colors.white38,
             monospace: emqxOnline,
           ),
-
-          const SizedBox(height: 10),
+          const SizedBox(height: 7),
           Divider(height: 1, color: Colors.white.withValues(alpha: 0.08)),
-          const SizedBox(height: 8),
-
-          // 底部：連線建立時間 + 踢除重連按鈕
+          const SizedBox(height: 6),
           Row(
             children: [
               Expanded(
-                child: Text(
-                  emqxOnline
-                      ? '連線: $connectedAt${trafficInfo.isNotEmpty ? '  ($trafficInfo)' : ''}'
-                      : '未連線',
-                  style: const TextStyle(color: Colors.white54, fontSize: 11),
-                  overflow: TextOverflow.ellipsis,
+                child: Tooltip(
+                  message: emqxOnline
+                      ? '連線建立: ${quality.connectedAtFull}'
+                      : '',
+                  triggerMode: TooltipTriggerMode.tap,
+                  child: Text(
+                    emqxOnline
+                        ? '已連 ${quality.uptimeShort}  ·  收 ${quality.recvCount} / 發 ${quality.sendCount}$rateSuffix'
+                        : '--',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: emqxOnline ? Colors.white70 : Colors.white38,
+                      fontSize: 11,
+                      fontWeight:
+                          emqxOnline ? FontWeight.w600 : FontWeight.normal,
+                    ),
+                  ),
                 ),
               ),
               if (emqxOnline) ...[
                 const SizedBox(width: 8),
-                OutlinedButton.icon(
+                OutlinedButton(
                   style: OutlinedButton.styleFrom(
                     foregroundColor: _kAccentRed,
-                    side: BorderSide(color: _kAccentRed.withValues(alpha: 0.55)),
-                    backgroundColor: _kAccentRed.withValues(alpha: 0.08),
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                    side: BorderSide(
+                      color: _kAccentRed.withValues(alpha: 0.55),
+                    ),
+                    backgroundColor: _kAccentRed.withValues(alpha: 0.06),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 4,
+                    ),
                     minimumSize: Size.zero,
                     tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(6),
+                    ),
                   ),
                   onPressed: isKicking ? null : () => _kickClient(sn),
-                  icon: isKicking
+                  child: isKicking
                       ? const SizedBox(
-                          width: 12,
-                          height: 12,
-                          child: CircularProgressIndicator(strokeWidth: 2, color: _kAccentRed),
+                          width: 11,
+                          height: 11,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 1.8,
+                            color: _kAccentRed,
+                          ),
                         )
-                      : const Icon(Icons.link_off_rounded, size: 13.5),
-                  label: const Text(
-                    '踢除重連',
-                    style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold),
-                  ),
+                      : const Text(
+                          '重連',
+                          maxLines: 1,
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
                 ),
               ],
             ],
@@ -922,18 +1406,19 @@ class _DtuConnectionStatusScreenState extends State<DtuConnectionStatusScreen> {
   }) {
     return Row(
       children: [
-        Icon(icon, size: 13.5, color: color),
+        Icon(icon, size: 13, color: color),
         const SizedBox(width: 6),
         Expanded(
           child: Text(
             text,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
             style: TextStyle(
               color: color,
-              fontSize: 11.8,
+              fontSize: 11.5,
               fontFamily: monospace ? 'Courier' : null,
               fontWeight: FontWeight.w600,
             ),
-            overflow: TextOverflow.ellipsis,
           ),
         ),
       ],
@@ -945,8 +1430,7 @@ class _DtuConnectionStatusScreenState extends State<DtuConnectionStatusScreen> {
       if (query.isEmpty) return true;
       final String cid = (c['clientid'] ?? '').toString().toLowerCase();
       final String ip = (c['ip_address'] ?? '').toString().toLowerCase();
-      final String user = (c['username'] ?? '').toString().toLowerCase();
-      return cid.contains(query) || ip.contains(query) || user.contains(query);
+      return cid.contains(query) || ip.contains(query);
     }).toList();
 
     if (filtered.isEmpty) {
@@ -955,7 +1439,7 @@ class _DtuConnectionStatusScreenState extends State<DtuConnectionStatusScreen> {
           SizedBox(height: 120),
           Center(
             child: Text(
-              '目前沒有其他非 DTU 的外部 MQTT Client 連線',
+              '無外部連線',
               style: TextStyle(color: Colors.white38, fontSize: 13.5),
             ),
           ),
@@ -963,84 +1447,108 @@ class _DtuConnectionStatusScreenState extends State<DtuConnectionStatusScreen> {
       );
     }
 
+    Widget buildOtherCard(JsonRecord c) {
+      final String cid = (c['clientid'] ?? '').toString();
+      final String ip = '${c['ip_address'] ?? '--'}:${c['port'] ?? ''}';
+      final _DtuLinkAssessment q = _evaluateDtuLinkQuality(c);
+      final bool isKicking = _kickingClientId == cid;
+
+      return Container(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        decoration: _darkCardDecoration(
+          borderColor: _kAccentBlue.withValues(alpha: 0.28),
+        ),
+        child: Row(
+          children: [
+            const Icon(
+              Icons.devices_other_rounded,
+              color: _kAccentBlue,
+              size: 19,
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    cid,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontFamily: 'Courier',
+                      fontWeight: FontWeight.bold,
+                      fontSize: 12.5,
+                    ),
+                  ),
+                  const SizedBox(height: 3),
+                  Text(
+                    '$ip  ·  已連 ${q.uptimeShort}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: Colors.white54,
+                      fontSize: 11,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 8),
+            OutlinedButton(
+              style: OutlinedButton.styleFrom(
+                foregroundColor: _kAccentRed,
+                side: BorderSide(color: _kAccentRed.withValues(alpha: 0.55)),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 4,
+                ),
+                minimumSize: Size.zero,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(6),
+                ),
+              ),
+              onPressed: isKicking ? null : () => _kickClient(cid),
+              child: const Text(
+                '斷線',
+                maxLines: 1,
+                style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    if (isWideScreen) {
+      return GridView.builder(
+        padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
+        gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+          maxCrossAxisExtent: 500,
+          mainAxisExtent: 74,
+          crossAxisSpacing: 12,
+          mainAxisSpacing: 10,
+        ),
+        itemCount: filtered.length,
+        itemBuilder: (BuildContext context, int index) =>
+            buildOtherCard(filtered[index]),
+      );
+    }
+
     return ListView.separated(
-      padding: const EdgeInsets.fromLTRB(16, 6, 16, 24),
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
       itemCount: filtered.length,
       separatorBuilder: (_, _) => const SizedBox(height: 10),
-      itemBuilder: (BuildContext context, int index) {
-        final JsonRecord c = filtered[index];
-        final String cid = (c['clientid'] ?? '').toString();
-        final String ip = '${c['ip_address'] ?? '--'}:${c['port'] ?? ''}';
-        final String user = (c['username'] ?? '--').toString();
-        final String connectedAt = _formatEmqxTime(c['connected_at']);
-        final bool isKicking = _kickingClientId == cid;
-
-        return Container(
-          padding: const EdgeInsets.all(14),
-          decoration: _darkCardDecoration(
-            borderColor: _kAccentBlue.withValues(alpha: 0.3),
-          ),
-          child: Row(
-            children: [
-              Container(
-                width: 38,
-                height: 38,
-                decoration: BoxDecoration(
-                  color: _kAccentBlue.withValues(alpha: 0.15),
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: const Icon(Icons.devices_other_rounded, color: _kAccentBlue, size: 20),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      cid,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontFamily: 'Courier',
-                        fontWeight: FontWeight.bold,
-                        fontSize: 13,
-                      ),
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      'IP: $ip  |  帳號: $user  |  連線: $connectedAt',
-                      style: const TextStyle(color: Colors.white54, fontSize: 11.5),
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: 8),
-              OutlinedButton(
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: _kAccentRed,
-                  side: BorderSide(color: _kAccentRed.withValues(alpha: 0.55)),
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                  minimumSize: Size.zero,
-                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                ),
-                onPressed: isKicking ? null : () => _kickClient(cid),
-                child: const Text(
-                  '斷線',
-                  style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold),
-                ),
-              ),
-            ],
-          ),
-        );
-      },
+      itemBuilder: (BuildContext context, int index) =>
+          buildOtherCard(filtered[index]),
     );
   }
 }
 
 // ==========================================
-// 🖥️ 2. 網頁版管理後台白底寬螢幕彈窗 (DtuConnectionStatusDialog)
+// 🖥️ 2. 網頁版管理後台深色毛玻璃監控彈窗 (DtuConnectionStatusDialog)
 // ==========================================
 class DtuConnectionStatusDialog extends StatefulWidget {
   const DtuConnectionStatusDialog({super.key});
@@ -1050,14 +1558,20 @@ class DtuConnectionStatusDialog extends StatefulWidget {
       _DtuConnectionStatusDialogState();
 }
 
-class _DtuConnectionStatusDialogState extends State<DtuConnectionStatusDialog> {
+class _DtuConnectionStatusDialogState extends State<DtuConnectionStatusDialog>
+    with WidgetsBindingObserver {
   final TextEditingController _searchController = TextEditingController();
 
   bool _isLoading = true;
   bool _autoRefresh = false;
+  bool _isClosingOnSignOut = false;
+  bool _isAppInForeground = true;
+
   String? _errorMessage;
   String _lastUpdatedStr = '--';
   Timer? _refreshTimer;
+  Timer? _resumeDelayTimer;
+  AuthSubscription? _authSubscription;
 
   String _filterTab = 'all_devices';
   String? _kickingClientId;
@@ -1069,29 +1583,107 @@ class _DtuConnectionStatusDialogState extends State<DtuConnectionStatusDialog> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _listenAuthState();
     _fetchStatusData();
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _authSubscription?.cancel();
     _refreshTimer?.cancel();
+    _resumeDelayTimer?.cancel();
     _searchController.dispose();
     super.dispose();
+  }
+
+  void _listenAuthState() {
+    _authSubscription = Supabase.instance.client.auth.onAuthStateChange.listen(
+      (AuthState data) {
+        if (data.event == AuthChangeEvent.signedOut || data.session == null) {
+          _closeOnSessionExpired();
+        }
+      },
+    );
+  }
+
+  void _closeOnSessionExpired() {
+    if (_isClosingOnSignOut || !mounted) return;
+    _isClosingOnSignOut = true;
+    _refreshTimer?.cancel();
+    _resumeDelayTimer?.cancel();
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final NavigatorState rootNav = Navigator.of(context, rootNavigator: true);
+      if (rootNav.canPop()) {
+        rootNav.pop();
+      }
+    });
+  }
+
+  bool _hasActiveSession() {
+    final SupabaseClient supabase = Supabase.instance.client;
+    return supabase.auth.currentSession != null &&
+        supabase.auth.currentUser != null;
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.hidden) {
+      _isAppInForeground = false;
+      _refreshTimer?.cancel();
+      _resumeDelayTimer?.cancel();
+    } else if (state == AppLifecycleState.resumed) {
+      _isAppInForeground = true;
+      if (!_hasActiveSession()) {
+        _closeOnSessionExpired();
+        return;
+      }
+      _resumeDelayTimer?.cancel();
+      _resumeDelayTimer = Timer(const Duration(milliseconds: 1000), () {
+        if (!mounted || !_isAppInForeground) return;
+        if (!_hasActiveSession()) {
+          _closeOnSessionExpired();
+          return;
+        }
+        _fetchStatusData(silent: true);
+        if (_autoRefresh) {
+          _startPeriodicTimer();
+        }
+      });
+    }
+  }
+
+  void _startPeriodicTimer() {
+    _refreshTimer?.cancel();
+    if (!_autoRefresh || !_isAppInForeground) return;
+    _refreshTimer = Timer.periodic(const Duration(seconds: 15), (_) {
+      if (mounted && !_isLoading && _isAppInForeground) {
+        _fetchStatusData(silent: true);
+      }
+    });
   }
 
   void _toggleAutoRefresh(bool enabled) {
     _refreshTimer?.cancel();
     setState(() => _autoRefresh = enabled);
     if (enabled) {
-      _refreshTimer = Timer.periodic(const Duration(seconds: 15), (_) {
-        if (mounted && !_isLoading) {
-          _fetchStatusData(silent: true);
-        }
-      });
+      _startPeriodicTimer();
     }
   }
 
   Future<void> _fetchStatusData({bool silent = false}) async {
+    if (_isClosingOnSignOut) return;
+
+    if (!_hasActiveSession()) {
+      _closeOnSessionExpired();
+      return;
+    }
+
     if (!silent && mounted) {
       setState(() {
         _isLoading = true;
@@ -1115,6 +1707,11 @@ class _DtuConnectionStatusDialogState extends State<DtuConnectionStatusDialog> {
       final dynamic fnData = fnRes.data is String
           ? jsonDecode(fnRes.data as String)
           : fnRes.data;
+
+      if (fnRes.status == 401 || fnRes.status == 403) {
+        _closeOnSessionExpired();
+        return;
+      }
 
       if (fnRes.status != 200 ||
           fnData is! Map ||
@@ -1168,6 +1765,16 @@ class _DtuConnectionStatusDialogState extends State<DtuConnectionStatusDialog> {
       }
     } catch (e) {
       debugPrint('讀取 EMQX Client 狀態失敗: $e');
+      if (!_hasActiveSession() || _isAuthExpiredError(e)) {
+        _closeOnSessionExpired();
+        return;
+      }
+      if (silent &&
+          (!_isAppInForeground || _isTransientSocketError(e)) &&
+          _registeredDevices.isNotEmpty) {
+        if (mounted) setState(() => _isLoading = false);
+        return;
+      }
       if (mounted) {
         setState(() {
           _errorMessage = e.toString().replaceAll('Exception: ', '');
@@ -1178,53 +1785,84 @@ class _DtuConnectionStatusDialogState extends State<DtuConnectionStatusDialog> {
   }
 
   Future<void> _kickClient(String clientId) async {
+    if (!_hasActiveSession()) {
+      _closeOnSessionExpired();
+      return;
+    }
+
     final bool? confirm = await showDialog<bool>(
       context: context,
-      builder: (BuildContext ctx) => AlertDialog(
-        backgroundColor: Colors.white,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: const Row(
-          children: [
-            Icon(Icons.link_off_rounded, color: Colors.redAccent),
-            SizedBox(width: 8),
-            Text(
-              '強制斷線重連確認',
-              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 17),
+      builder: (BuildContext ctx) => BackdropFilter(
+        filter: ImageFilter.blur(sigmaX: 10, sigmaY: 10),
+        child: AlertDialog(
+          backgroundColor: _kGlassDialogBg.withValues(alpha: 0.95),
+          elevation: 0,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(16),
+            side: BorderSide(
+              color: _kAccentRed.withValues(alpha: 0.45),
+              width: 1.1,
+            ),
+          ),
+          title: const Row(
+            children: [
+              Icon(Icons.link_off_rounded, color: _kAccentRed, size: 20),
+              SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  '重置連線確認',
+                  style: TextStyle(
+                    fontWeight: FontWeight.bold,
+                    fontSize: 16,
+                    color: Colors.white,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          content: Text(
+            '確定中斷「$clientId」並讓設備自動重連？',
+            style: const TextStyle(
+              fontSize: 13.5,
+              height: 1.5,
+              color: Colors.white70,
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text(
+                '取消',
+                style: TextStyle(color: Colors.white54),
+              ),
+            ),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: Colors.redAccent,
+                elevation: 0,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(8),
+                ),
+              ),
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text(
+                '確定重連',
+                style: TextStyle(
+                  color: Colors.white,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
             ),
           ],
         ),
-        content: Text(
-          '確定要強制踢除 Client「$clientId」目前的 MQTT 連線嗎？\n\n踢除後，若現場 DTU 電源與網路正常，將於數秒內自動重新握手連線。',
-          style: const TextStyle(
-            fontSize: 13.5,
-            height: 1.5,
-            color: Colors.black87,
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('取消', style: TextStyle(color: Colors.grey)),
-          ),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(
-              backgroundColor: Colors.redAccent,
-              elevation: 0,
-            ),
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text(
-              '確定踢除',
-              style: TextStyle(
-                color: Colors.white,
-                fontWeight: FontWeight.bold,
-              ),
-            ),
-          ),
-        ],
       ),
     );
 
     if (confirm != true) return;
+    if (!_hasActiveSession()) {
+      _closeOnSessionExpired();
+      return;
+    }
 
     setState(() => _kickingClientId = clientId);
     try {
@@ -1233,6 +1871,10 @@ class _DtuConnectionStatusDialogState extends State<DtuConnectionStatusDialog> {
         'emqx-client-status',
         body: {'action': 'kick', 'clientid': clientId},
       );
+      if (res.status == 401 || res.status == 403) {
+        _closeOnSessionExpired();
+        return;
+      }
       final dynamic data = res.data is String
           ? jsonDecode(res.data as String)
           : res.data;
@@ -1255,6 +1897,10 @@ class _DtuConnectionStatusDialogState extends State<DtuConnectionStatusDialog> {
       await Future.delayed(const Duration(milliseconds: 800));
       await _fetchStatusData(silent: true);
     } catch (e) {
+      if (!_hasActiveSession() || _isAuthExpiredError(e)) {
+        _closeOnSessionExpired();
+        return;
+      }
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -1268,25 +1914,6 @@ class _DtuConnectionStatusDialogState extends State<DtuConnectionStatusDialog> {
     }
   }
 
-  String _formatEmqxTime(dynamic raw) {
-    if (raw == null) return '--';
-    final DateTime? dt = DateTime.tryParse(raw.toString())?.toLocal();
-    if (dt == null) return raw.toString();
-    return '${dt.year}/${dt.month.toString().padLeft(2, '0')}/${dt.day.toString().padLeft(2, '0')} '
-        '${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')}:${dt.second.toString().padLeft(2, '0')}';
-  }
-
-  String _formatDurationSince(dynamic raw) {
-    if (raw == null) return '';
-    final DateTime? dt = DateTime.tryParse(raw.toString())?.toLocal();
-    if (dt == null) return '';
-    final Duration diff = DateTime.now().difference(dt);
-    if (diff.isNegative) return '剛剛';
-    if (diff.inDays > 0) return '已連線 ${diff.inDays}天 ${diff.inHours % 24}小時';
-    if (diff.inHours > 0) return '已連線 ${diff.inHours}小時 ${diff.inMinutes % 60}分';
-    return '已連線 ${diff.inMinutes}分 ${diff.inSeconds % 60}秒';
-  }
-
   Widget _buildSummaryChip({
     required String tabKey,
     required String label,
@@ -1295,22 +1922,25 @@ class _DtuConnectionStatusDialogState extends State<DtuConnectionStatusDialog> {
   }) {
     final bool isSelected = _filterTab == tabKey;
     return ChoiceChip(
+      visualDensity: VisualDensity.compact,
       label: Text(
         '$label ($count)',
         style: TextStyle(
-          color: isSelected ? Colors.white : Colors.black87,
+          color: isSelected ? Colors.white : Colors.white70,
           fontWeight: FontWeight.bold,
-          fontSize: 12.5,
+          fontSize: 12,
         ),
       ),
       selected: isSelected,
-      selectedColor: activeColor,
-      backgroundColor: Colors.grey.shade100,
+      selectedColor: activeColor.withValues(alpha: 0.28),
+      backgroundColor: _kGlassSurfaceBg,
       showCheckmark: false,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(10),
+        borderRadius: BorderRadius.circular(8),
         side: BorderSide(
-          color: isSelected ? activeColor : Colors.grey.shade300,
+          color: isSelected
+              ? activeColor.withValues(alpha: 0.75)
+              : Colors.white.withValues(alpha: 0.12),
         ),
       ),
       onSelected: (_) => setState(() => _filterTab = tabKey),
@@ -1330,229 +1960,303 @@ class _DtuConnectionStatusDialogState extends State<DtuConnectionStatusDialog> {
 
     final String query = _searchController.text.trim().toLowerCase();
 
-    return AlertDialog(
-      backgroundColor: Colors.white,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-      title: Row(
-        children: [
-          Icon(Icons.hub_rounded, color: Colors.cyan.shade700, size: 28),
-          const SizedBox(width: 10),
-          const Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'DTU 連線狀況 (EMQX Cloud 即時監控)',
-                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18),
-                ),
-                SizedBox(height: 2),
-                Text(
-                  '即時比對雲端註冊設備與 EMQX Broker 活躍 MQTT Client 連線資訊',
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: Colors.black54,
-                    fontWeight: FontWeight.normal,
-                  ),
-                ),
-              ],
-            ),
-          ),
-          Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                '最後更新: $_lastUpdatedStr',
-                style: const TextStyle(fontSize: 12, color: Colors.black45),
-              ),
-              const SizedBox(width: 12),
-              FilterChip(
-                label: const Text(
-                  '15秒自動刷新',
-                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
-                ),
-                selected: _autoRefresh,
-                selectedColor: Colors.cyan.withValues(alpha: 0.18),
-                checkmarkColor: Colors.cyan.shade800,
-                onSelected: _toggleAutoRefresh,
-              ),
-              const SizedBox(width: 8),
-              ElevatedButton.icon(
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: Colors.cyan.shade700,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 14,
-                    vertical: 10,
-                  ),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  elevation: 0,
-                ),
-                onPressed: _isLoading ? null : () => _fetchStatusData(),
-                icon: _isLoading
-                    ? const SizedBox(
-                        width: 14,
-                        height: 14,
-                        child: CircularProgressIndicator(
-                          color: Colors.white,
-                          strokeWidth: 2,
-                        ),
-                      )
-                    : const Icon(
-                        Icons.refresh_rounded,
-                        size: 16,
-                        color: Colors.white,
-                      ),
-                label: const Text(
-                  '立即刷新',
-                  style: TextStyle(
-                    color: Colors.white,
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ],
-      ),
-      content: SizedBox(
-        width: 980,
-        height: 580,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Row(
-              children: [
-                Wrap(
-                  spacing: 8,
-                  children: [
-                    _buildSummaryChip(
-                      tabKey: 'all_devices',
-                      label: '全部註冊設備',
-                      count: totalRegistered,
-                      activeColor: Colors.cyan.shade700,
-                    ),
-                    _buildSummaryChip(
-                      tabKey: 'online_devices',
-                      label: 'EMQX 在線',
-                      count: onlineRegistered,
-                      activeColor: Colors.teal.shade600,
-                    ),
-                    _buildSummaryChip(
-                      tabKey: 'offline_devices',
-                      label: 'EMQX 離線',
-                      count: offlineRegistered,
-                      activeColor: Colors.redAccent,
-                    ),
-                    _buildSummaryChip(
-                      tabKey: 'other_clients',
-                      label: '其他活躍 Client (App/偵錯)',
-                      count: otherCount,
-                      activeColor: Colors.indigo,
-                    ),
-                  ],
-                ),
-                const Spacer(),
-                SizedBox(
-                  width: 280,
-                  child: TextField(
-                    controller: _searchController,
-                    onChanged: (_) => setState(() {}),
-                    decoration: InputDecoration(
-                      hintText: '搜尋 Client ID(SN)、設備名稱、IP、信箱...',
-                      hintStyle: const TextStyle(fontSize: 12.5),
-                      prefixIcon: Icon(
-                        Icons.search_rounded,
-                        color: Colors.cyan.shade700,
-                        size: 19,
-                      ),
-                      suffixIcon: _searchController.text.isNotEmpty
-                          ? IconButton(
-                              icon: const Icon(Icons.clear_rounded, size: 16),
-                              onPressed: () {
-                                _searchController.clear();
-                                setState(() {});
-                              },
-                            )
-                          : null,
-                      isDense: true,
-                      contentPadding: const EdgeInsets.symmetric(
-                        vertical: 10,
-                        horizontal: 12,
-                      ),
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                      focusedBorder: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(10),
-                        borderSide: BorderSide(
-                          color: Colors.cyan.shade700,
-                          width: 1.8,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 14),
-            if (_errorMessage != null)
-              Container(
-                margin: const EdgeInsets.only(bottom: 12),
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 14,
-                  vertical: 10,
-                ),
+    // 將第 1963~1975 行替換如下（並刪除該 build 方法最底部多出的一組 ")," 閉合括號）：
+    return Dialog(
+      backgroundColor: Colors.transparent,
+      elevation: 0,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 1060, maxHeight: 620),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(18),
+          child: BackdropFilter(
+            filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+            child: Container(
+                padding: const EdgeInsets.fromLTRB(22, 16, 22, 18),
                 decoration: BoxDecoration(
-                  color: Colors.red.shade50,
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: Colors.red.shade200),
-                ),
-                child: Row(
-                  children: [
-                    const Icon(
-                      Icons.error_outline_rounded,
-                      color: Colors.redAccent,
-                      size: 20,
+                  color: _kGlassDialogBg.withValues(alpha: 0.90),
+                  borderRadius: BorderRadius.circular(18),
+                  border: Border.all(
+                    color: Colors.white.withValues(alpha: 0.13),
+                    width: 1,
+                  ),
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: 0.55),
+                      blurRadius: 32,
+                      offset: const Offset(0, 14),
                     ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        '無法取得 EMQX 狀態：$_errorMessage',
-                        style: const TextStyle(
-                          color: Colors.redAccent,
-                          fontSize: 13,
-                          fontWeight: FontWeight.w600,
+                  ],
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    // ─── 1. 標題列 ───
+                    Row(
+                      children: [
+                        const Icon(
+                          Icons.hub_rounded,
+                          color: _kAccentSky,
+                          size: 22,
+                        ),
+                        const SizedBox(width: 8),
+                        const Text(
+                          'DTU 連線狀況',
+                          style: TextStyle(
+                            fontWeight: FontWeight.bold,
+                            fontSize: 17,
+                            color: Colors.white,
+                          ),
+                        ),
+                        const Spacer(),
+                        Text(
+                          '更新 $_lastUpdatedStr',
+                          style: const TextStyle(
+                            fontSize: 12,
+                            color: _kGlassMutedText,
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        InkWell(
+                          borderRadius: BorderRadius.circular(8),
+                          onTap: () => _toggleAutoRefresh(!_autoRefresh),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 7,
+                            ),
+                            decoration: BoxDecoration(
+                              color: _autoRefresh
+                                  ? _kAccentSky.withValues(alpha: 0.18)
+                                  : _kGlassSurfaceBg,
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(
+                                color: _autoRefresh
+                                    ? _kAccentSky.withValues(alpha: 0.65)
+                                    : Colors.white.withValues(alpha: 0.14),
+                              ),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  Icons.autorenew_rounded,
+                                  size: 14,
+                                  color: _autoRefresh
+                                      ? _kAccentSky
+                                      : Colors.white54,
+                                ),
+                                const SizedBox(width: 5),
+                                Text(
+                                  '15秒自動刷新',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.bold,
+                                    color: _autoRefresh
+                                        ? _kAccentSky
+                                        : Colors.white70,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        ElevatedButton.icon(
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: const Color(0xFF0284C7),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 9,
+                            ),
+                            minimumSize: Size.zero,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            elevation: 0,
+                          ),
+                          onPressed:
+                              _isLoading ? null : () => _fetchStatusData(),
+                          icon: _isLoading
+                              ? const SizedBox(
+                                  width: 13,
+                                  height: 13,
+                                  child: CircularProgressIndicator(
+                                    color: Colors.white,
+                                    strokeWidth: 2,
+                                  ),
+                                )
+                              : const Icon(
+                                  Icons.refresh_rounded,
+                                  size: 15,
+                                  color: Colors.white,
+                                ),
+                          label: const Text(
+                            '刷新',
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontSize: 12,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        IconButton(
+                          tooltip: '關閉',
+                          visualDensity: VisualDensity.compact,
+                          onPressed: () => Navigator.pop(context),
+                          icon: const Icon(
+                            Icons.close_rounded,
+                            color: Colors.white54,
+                            size: 20,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+
+                    // ─── 2. 篩選膠囊 + 搜尋框 ───
+                    Row(
+                      children: [
+                        Wrap(
+                          spacing: 6,
+                          children: [
+                            _buildSummaryChip(
+                              tabKey: 'all_devices',
+                              label: '全部',
+                              count: totalRegistered,
+                              activeColor: _kAccentSky,
+                            ),
+                            _buildSummaryChip(
+                              tabKey: 'online_devices',
+                              label: '在線',
+                              count: onlineRegistered,
+                              activeColor: _kAccentGreen,
+                            ),
+                            _buildSummaryChip(
+                              tabKey: 'offline_devices',
+                              label: '離線',
+                              count: offlineRegistered,
+                              activeColor: _kAccentRed,
+                            ),
+                            _buildSummaryChip(
+                              tabKey: 'other_clients',
+                              label: '其他連線',
+                              count: otherCount,
+                              activeColor: const Color(0xFF818CF8),
+                            ),
+                          ],
+                        ),
+                        const Spacer(),
+                        SizedBox(
+                          width: 240,
+                          child: TextField(
+                            controller: _searchController,
+                            onChanged: (_) => setState(() {}),
+                            style: const TextStyle(
+                              fontSize: 12.5,
+                              color: Colors.white,
+                            ),
+                            cursorColor: _kAccentSky,
+                            decoration: InputDecoration(
+                              hintText: '搜尋序號、名稱、IP...',
+                              hintStyle: const TextStyle(
+                                fontSize: 12,
+                                color: Colors.white38,
+                              ),
+                              prefixIcon: const Icon(
+                                Icons.search_rounded,
+                                color: _kAccentSky,
+                                size: 18,
+                              ),
+                              suffixIcon: _searchController.text.isNotEmpty
+                                  ? IconButton(
+                                      icon: const Icon(
+                                        Icons.clear_rounded,
+                                        size: 15,
+                                        color: Colors.white54,
+                                      ),
+                                      onPressed: () {
+                                        _searchController.clear();
+                                        setState(() {});
+                                      },
+                                    )
+                                  : null,
+                              filled: true,
+                              fillColor: _kGlassInputBg.withValues(alpha: 0.85),
+                              isDense: true,
+                              contentPadding: const EdgeInsets.symmetric(
+                                vertical: 9,
+                                horizontal: 10,
+                              ),
+                              border: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(8),
+                                borderSide: BorderSide(
+                                  color: Colors.white.withValues(alpha: 0.12),
+                                ),
+                              ),
+                              enabledBorder: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(8),
+                                borderSide: BorderSide(
+                                  color: Colors.white.withValues(alpha: 0.12),
+                                ),
+                              ),
+                              focusedBorder: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(8),
+                                borderSide: const BorderSide(
+                                  color: _kAccentSky,
+                                  width: 1.5,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+
+                    if (_errorMessage != null)
+                      Container(
+                        margin: const EdgeInsets.only(bottom: 10),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 8,
+                        ),
+                        decoration: BoxDecoration(
+                          color: _kAccentRed.withValues(alpha: 0.12),
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(
+                            color: _kAccentRed.withValues(alpha: 0.40),
+                          ),
+                        ),
+                        child: Text(
+                          '連線讀取失敗：$_errorMessage',
+                          style: const TextStyle(
+                            color: Color(0xFFFCA5A5),
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                          ),
                         ),
                       ),
+
+                    // ─── 3. 資料表格區 ───
+                    Expanded(
+                      child: _isLoading
+                          ? const Center(
+                              child: CircularProgressIndicator(
+                                color: _kAccentSky,
+                              ),
+                            )
+                          : _filterTab == 'other_clients'
+                              ? _buildOtherClientsList(query)
+                              : _buildRegisteredDevicesList(query),
                     ),
                   ],
                 ),
               ),
-            Expanded(
-              child: _isLoading
-                  ? Center(
-                      child: CircularProgressIndicator(
-                        color: Colors.cyan.shade700,
-                      ),
-                    )
-                  : _filterTab == 'other_clients'
-                  ? _buildOtherClientsList(query)
-                  : _buildRegisteredDevicesList(query),
             ),
-          ],
-        ),
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text(
-            '關閉',
-            style: TextStyle(color: Colors.grey, fontWeight: FontWeight.bold),
           ),
         ),
-      ],
     );
   }
 
@@ -1592,208 +2296,203 @@ class _DtuConnectionStatusDialogState extends State<DtuConnectionStatusDialog> {
     if (filtered.isEmpty) {
       return const Center(
         child: Text(
-          '查無符合條件的 DTU / 設備連線紀錄',
-          style: TextStyle(color: Colors.black45, fontSize: 14),
+          '無符合條件的設備',
+          style: TextStyle(color: Colors.white38, fontSize: 13.5),
         ),
       );
     }
 
     return Container(
       decoration: BoxDecoration(
-        border: Border.all(color: Colors.grey.shade300),
-        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.10)),
+        borderRadius: BorderRadius.circular(10),
       ),
       child: ClipRRect(
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(10),
         child: Column(
           children: [
             Container(
-              color: Colors.grey.shade100,
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
+              color: _kGlassTableHeaderBg,
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
               child: const Row(
                 children: [
                   SizedBox(
-                    width: 92,
+                    width: 104,
                     child: Text(
-                      'EMQX 狀態',
+                      '狀態 / 品質',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                         fontWeight: FontWeight.bold,
-                        fontSize: 12.5,
-                        color: Colors.black87,
+                        fontSize: 12,
+                        color: _kGlassMutedText,
                       ),
                     ),
                   ),
                   Expanded(
                     flex: 3,
                     child: Text(
-                      '設備名稱 / 擁有者',
+                      '設備 / 擁有者',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                         fontWeight: FontWeight.bold,
-                        fontSize: 12.5,
-                        color: Colors.black87,
+                        fontSize: 12,
+                        color: _kGlassMutedText,
                       ),
                     ),
                   ),
                   Expanded(
                     flex: 3,
                     child: Text(
-                      'Client ID (INV SN) / DTU SN',
+                      '逆變器 SN / DTU SN',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                         fontWeight: FontWeight.bold,
-                        fontSize: 12.5,
-                        color: Colors.black87,
+                        fontSize: 12,
+                        color: _kGlassMutedText,
                       ),
                     ),
                   ),
                   Expanded(
                     flex: 3,
                     child: Text(
-                      '來源IP / 心跳 / 帳號',
+                      '來源 IP / 心跳',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                         fontWeight: FontWeight.bold,
-                        fontSize: 12.5,
-                        color: Colors.black87,
+                        fontSize: 12,
+                        color: _kGlassMutedText,
                       ),
                     ),
                   ),
                   Expanded(
                     flex: 3,
                     child: Text(
-                      '連線建立時間 / 收發封包',
+                      '連線時長 / 收發封包',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                         fontWeight: FontWeight.bold,
-                        fontSize: 12.5,
-                        color: Colors.black87,
+                        fontSize: 12,
+                        color: _kGlassMutedText,
                       ),
                     ),
                   ),
                   SizedBox(
-                    width: 86,
+                    width: 68,
                     child: Text(
                       '操作',
+                      maxLines: 1,
                       textAlign: TextAlign.center,
                       style: TextStyle(
                         fontWeight: FontWeight.bold,
-                        fontSize: 12.5,
-                        color: Colors.black87,
+                        fontSize: 12,
+                        color: _kGlassMutedText,
                       ),
                     ),
                   ),
                 ],
               ),
             ),
-            const Divider(height: 1, color: Colors.black12),
+            Divider(height: 1, color: Colors.white.withValues(alpha: 0.08)),
             Expanded(
               child: ListView.separated(
                 itemCount: filtered.length,
-                separatorBuilder: (_, _) =>
-                    const Divider(height: 1, color: Colors.black12),
+                separatorBuilder: (_, _) => Divider(
+                  height: 1,
+                  color: Colors.white.withValues(alpha: 0.06),
+                ),
                 itemBuilder: (BuildContext context, int index) {
                   final JsonRecord d = filtered[index];
                   final String sn = (d['sn'] ?? '').toString();
                   final String dtuSn = (d['dtu_sn'] ?? '--').toString();
                   final String devName = (d['name'] ?? '未命名設備').toString();
-                  final String ownerEmail = (d['owner_email'] ?? '--').toString();
+                  final String ownerEmail =
+                      (d['owner_email'] ?? '--').toString();
                   final bool dbOnline = d['is_online'] == true;
 
                   final JsonRecord? client = _emqxClientsById[sn];
                   final bool emqxOnline =
                       client != null && (client['connected'] ?? true) == true;
+                  final _DtuLinkAssessment quality =
+                      _evaluateDtuLinkQuality(client);
 
                   final String ipAddr = client != null
                       ? '${client['ip_address'] ?? '--'}:${client['port'] ?? ''}'
                       : '--';
                   final String keepAlive = client != null
-                      ? '${client['keepalive'] ?? '--'}s'
+                      ? '心跳 ${client['keepalive'] ?? '--'}s'
                       : '--';
-                  final String username = client != null
-                      ? (client['username'] ?? '--').toString()
-                      : '--';
-                  final String connectedAt = client != null
-                      ? _formatEmqxTime(client['connected_at'])
-                      : '目前未連上 Broker';
-                  final String uptimeStr = client != null
-                      ? _formatDurationSince(client['connected_at'])
-                      : '';
-                  final dynamic recvCnt =
-                      client?['recv_msg'] ?? client?['recv_cnt'];
-                  final dynamic sendCnt =
-                      client?['send_msg'] ?? client?['send_cnt'];
-                  final String pktInfo =
-                      (client != null && (recvCnt != null || sendCnt != null))
-                      ? '收: ${recvCnt ?? 0} / 發: ${sendCnt ?? 0}'
-                      : uptimeStr;
 
+                  final Color qColor = quality.darkColor;
+                  final String rateStr = quality.replyRatePercent != null
+                      ? ' (${quality.replyRatePercent}%)'
+                      : '';
                   final bool isKicking = _kickingClientId == sn;
 
                   return Container(
-                    color: index.isEven ? Colors.white : Colors.grey.shade50,
+                    color: index.isEven ? _kGlassRowEvenBg : _kGlassRowOddBg,
                     padding: const EdgeInsets.symmetric(
-                      horizontal: 16,
-                      vertical: 11,
+                      horizontal: 14,
+                      vertical: 10,
                     ),
                     child: Row(
                       children: [
                         SizedBox(
-                          width: 92,
+                          width: 104,
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 8,
-                                  vertical: 4,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: emqxOnline
-                                      ? Colors.teal.withValues(alpha: 0.12)
-                                      : Colors.redAccent.withValues(
-                                          alpha: 0.10,
-                                        ),
-                                  borderRadius: BorderRadius.circular(6),
-                                  border: Border.all(
-                                    color: emqxOnline
-                                        ? Colors.teal
-                                        : Colors.redAccent.withValues(
-                                            alpha: 0.5,
-                                          ),
+                              Tooltip(
+                                message: quality.detailReason,
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 4,
                                   ),
-                                ),
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Container(
-                                      width: 7,
-                                      height: 7,
-                                      decoration: BoxDecoration(
-                                        shape: BoxShape.circle,
-                                        color: emqxOnline
-                                            ? Colors.teal
-                                            : Colors.redAccent,
-                                      ),
+                                  decoration: BoxDecoration(
+                                    color: qColor.withValues(alpha: 0.14),
+                                    borderRadius: BorderRadius.circular(6),
+                                    border: Border.all(
+                                      color: qColor.withValues(alpha: 0.45),
                                     ),
-                                    const SizedBox(width: 5),
-                                    Text(
-                                      emqxOnline ? '在線' : '離線',
-                                      style: TextStyle(
-                                        fontSize: 12,
-                                        fontWeight: FontWeight.bold,
-                                        color: emqxOnline
-                                            ? Colors.teal.shade800
-                                            : Colors.redAccent,
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(
+                                        quality.signalIcon,
+                                        size: 13.5,
+                                        color: qColor,
                                       ),
-                                    ),
-                                  ],
+                                      const SizedBox(width: 4),
+                                      Text(
+                                        emqxOnline
+                                            ? quality.badgeLabel
+                                            : '離線',
+                                        maxLines: 1,
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.bold,
+                                          color: qColor,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
                                 ),
                               ),
                               if (emqxOnline != dbOnline)
                                 Padding(
                                   padding: const EdgeInsets.only(top: 3),
                                   child: Text(
-                                    dbOnline ? 'DB標記:在線' : 'DB標記:離線',
-                                    style: TextStyle(
+                                    dbOnline ? 'DB:在線' : 'DB:離線',
+                                    maxLines: 1,
+                                    style: const TextStyle(
                                       fontSize: 10,
-                                      color: Colors.orange.shade800,
+                                      color: _kAccentAmber,
                                       fontWeight: FontWeight.w600,
                                     ),
                                   ),
@@ -1804,24 +2503,26 @@ class _DtuConnectionStatusDialogState extends State<DtuConnectionStatusDialog> {
                         Expanded(
                           flex: 3,
                           child: Padding(
-                            padding: const EdgeInsets.only(right: 8),
+                            padding: const EdgeInsets.only(right: 10),
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 SelectableText(
                                   devName,
+                                  maxLines: 1,
                                   style: const TextStyle(
                                     fontWeight: FontWeight.bold,
-                                    fontSize: 13.5,
-                                    color: Colors.black87,
+                                    fontSize: 13,
+                                    color: Colors.white,
                                   ),
                                 ),
-                                const SizedBox(height: 3),
+                                const SizedBox(height: 2),
                                 SelectableText(
                                   ownerEmail,
+                                  maxLines: 1,
                                   style: const TextStyle(
                                     fontSize: 11.5,
-                                    color: Colors.black54,
+                                    color: _kGlassMutedText,
                                   ),
                                 ),
                               ],
@@ -1831,25 +2532,28 @@ class _DtuConnectionStatusDialogState extends State<DtuConnectionStatusDialog> {
                         Expanded(
                           flex: 3,
                           child: Padding(
-                            padding: const EdgeInsets.only(right: 8),
+                            padding: const EdgeInsets.only(right: 10),
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 SelectableText(
                                   sn,
+                                  maxLines: 1,
                                   style: const TextStyle(
                                     fontFamily: 'Courier',
                                     fontWeight: FontWeight.bold,
-                                    fontSize: 13,
-                                    color: Colors.black87,
+                                    fontSize: 12.5,
+                                    color: Colors.white,
                                   ),
                                 ),
-                                const SizedBox(height: 3),
-                                Text(
-                                  'DTU: $dtuSn',
+                                const SizedBox(height: 2),
+                                SelectableText(
+                                  dtuSn,
+                                  maxLines: 1,
                                   style: const TextStyle(
-                                    fontSize: 11.5,
-                                    color: Colors.black54,
+                                    fontFamily: 'Courier',
+                                    fontSize: 11,
+                                    color: _kGlassMutedText,
                                   ),
                                 ),
                               ],
@@ -1859,27 +2563,30 @@ class _DtuConnectionStatusDialogState extends State<DtuConnectionStatusDialog> {
                         Expanded(
                           flex: 3,
                           child: Padding(
-                            padding: const EdgeInsets.only(right: 8),
+                            padding: const EdgeInsets.only(right: 10),
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 SelectableText(
                                   ipAddr,
-                                  style: const TextStyle(
+                                  maxLines: 1,
+                                  style: TextStyle(
                                     fontFamily: 'Courier',
-                                    fontSize: 12.5,
+                                    fontSize: 12,
                                     fontWeight: FontWeight.w600,
-                                    color: Colors.black87,
+                                    color: emqxOnline
+                                        ? _kAccentTeal
+                                        : Colors.white38,
                                   ),
                                 ),
-                                const SizedBox(height: 3),
+                                const SizedBox(height: 2),
                                 Text(
-                                  emqxOnline
-                                      ? '心跳: $keepAlive  |  帳號: $username'
-                                      : '--',
+                                  keepAlive,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
                                   style: const TextStyle(
-                                    fontSize: 11.5,
-                                    color: Colors.black54,
+                                    fontSize: 11,
+                                    color: _kGlassMutedText,
                                   ),
                                 ),
                               ],
@@ -1888,56 +2595,72 @@ class _DtuConnectionStatusDialogState extends State<DtuConnectionStatusDialog> {
                         ),
                         Expanded(
                           flex: 3,
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                connectedAt,
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  color: emqxOnline
-                                      ? Colors.black87
-                                      : Colors.black38,
-                                  fontWeight: emqxOnline
-                                      ? FontWeight.w600
-                                      : FontWeight.normal,
-                                ),
-                              ),
-                              if (pktInfo.isNotEmpty) ...[
-                                const SizedBox(height: 3),
-                                Text(
-                                  pktInfo,
-                                  style: TextStyle(
-                                    fontSize: 11.5,
-                                    color: Colors.cyan.shade800,
-                                    fontWeight: FontWeight.w600,
+                          child: Padding(
+                            padding: const EdgeInsets.only(right: 6),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Tooltip(
+                                  message: emqxOnline
+                                      ? '建立時間: ${quality.connectedAtFull}'
+                                      : '',
+                                  child: Text(
+                                    emqxOnline
+                                        ? '已連線 ${quality.uptimeShort}'
+                                        : '未連線',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      color: emqxOnline
+                                          ? Colors.white
+                                          : Colors.white38,
+                                      fontWeight: emqxOnline
+                                          ? FontWeight.w600
+                                          : FontWeight.normal,
+                                    ),
                                   ),
                                 ),
+                                if (emqxOnline) ...[
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    '收 ${quality.recvCount} / 發 ${quality.sendCount}$rateStr',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 11.5,
+                                      color: qColor,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ],
                               ],
-                            ],
+                            ),
                           ),
                         ),
                         SizedBox(
-                          width: 86,
+                          width: 68,
                           child: Center(
                             child: emqxOnline
                                 ? OutlinedButton(
                                     style: OutlinedButton.styleFrom(
-                                      foregroundColor: Colors.redAccent,
+                                      foregroundColor: _kAccentRed,
                                       side: BorderSide(
-                                        color: Colors.redAccent.withValues(
-                                          alpha: 0.5,
+                                        color: _kAccentRed.withValues(
+                                          alpha: 0.48,
                                         ),
                                       ),
+                                      backgroundColor:
+                                          _kAccentRed.withValues(alpha: 0.08),
                                       padding: const EdgeInsets.symmetric(
                                         horizontal: 10,
-                                        vertical: 6,
+                                        vertical: 5,
                                       ),
                                       minimumSize: Size.zero,
                                       tapTargetSize:
                                           MaterialTapTargetSize.shrinkWrap,
                                       shape: RoundedRectangleBorder(
-                                        borderRadius: BorderRadius.circular(7),
+                                        borderRadius: BorderRadius.circular(6),
                                       ),
                                     ),
                                     onPressed: isKicking
@@ -1945,15 +2668,16 @@ class _DtuConnectionStatusDialogState extends State<DtuConnectionStatusDialog> {
                                         : () => _kickClient(sn),
                                     child: isKicking
                                         ? const SizedBox(
-                                            width: 13,
-                                            height: 13,
+                                            width: 12,
+                                            height: 12,
                                             child: CircularProgressIndicator(
                                               strokeWidth: 2,
-                                              color: Colors.redAccent,
+                                              color: _kAccentRed,
                                             ),
                                           )
                                         : const Text(
-                                            '踢除重連',
+                                            '重連',
+                                            maxLines: 1,
                                             style: TextStyle(
                                               fontSize: 11.5,
                                               fontWeight: FontWeight.bold,
@@ -1962,7 +2686,7 @@ class _DtuConnectionStatusDialogState extends State<DtuConnectionStatusDialog> {
                                   )
                                 : const Text(
                                     '--',
-                                    style: TextStyle(color: Colors.black26),
+                                    style: TextStyle(color: Colors.white24),
                                   ),
                           ),
                         ),
@@ -1983,77 +2707,175 @@ class _DtuConnectionStatusDialogState extends State<DtuConnectionStatusDialog> {
       if (query.isEmpty) return true;
       final String cid = (c['clientid'] ?? '').toString().toLowerCase();
       final String ip = (c['ip_address'] ?? '').toString().toLowerCase();
-      final String user = (c['username'] ?? '').toString().toLowerCase();
-      return cid.contains(query) || ip.contains(query) || user.contains(query);
+      return cid.contains(query) || ip.contains(query);
     }).toList();
 
     if (filtered.isEmpty) {
       return const Center(
         child: Text(
-          '目前沒有其他非 DTU 的外部 MQTT Client 連線',
-          style: TextStyle(color: Colors.black45, fontSize: 14),
+          '無其他外部連線',
+          style: TextStyle(color: Colors.white38, fontSize: 13.5),
         ),
       );
     }
 
     return Container(
       decoration: BoxDecoration(
-        border: Border.all(color: Colors.grey.shade300),
-        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.10)),
+        borderRadius: BorderRadius.circular(10),
       ),
       child: ClipRRect(
-        borderRadius: BorderRadius.circular(12),
-        child: ListView.separated(
-          itemCount: filtered.length,
-          separatorBuilder: (_, _) =>
-              const Divider(height: 1, color: Colors.black12),
-          itemBuilder: (BuildContext context, int index) {
-            final JsonRecord c = filtered[index];
-            final String cid = (c['clientid'] ?? '').toString();
-            final String ip = '${c['ip_address'] ?? '--'}:${c['port'] ?? ''}';
-            final String user = (c['username'] ?? '--').toString();
-            final String proto =
-                '${c['proto_name'] ?? 'MQTT'} v${c['proto_ver'] ?? ''}';
-            final String connectedAt = _formatEmqxTime(c['connected_at']);
-            final bool isKicking = _kickingClientId == cid;
-
-            return ListTile(
-              tileColor: index.isEven ? Colors.white : Colors.grey.shade50,
-              leading: CircleAvatar(
-                backgroundColor: Colors.indigo.withValues(alpha: 0.12),
-                child: const Icon(
-                  Icons.devices_other_rounded,
-                  color: Colors.indigo,
-                  size: 20,
-                ),
-              ),
-              title: SelectableText(
-                cid,
-                style: const TextStyle(
-                  fontFamily: 'Courier',
-                  fontWeight: FontWeight.bold,
-                  fontSize: 13.5,
-                ),
-              ),
-              subtitle: Text(
-                '來源 IP: $ip   |   帳號: $user   |   協定: $proto   |   連線時間: $connectedAt',
-                style: const TextStyle(fontSize: 12, color: Colors.black54),
-              ),
-              trailing: OutlinedButton(
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: Colors.redAccent,
-                  side: BorderSide(
-                    color: Colors.redAccent.withValues(alpha: 0.5),
+        borderRadius: BorderRadius.circular(10),
+        child: Column(
+          children: [
+            Container(
+              color: _kGlassTableHeaderBg,
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              child: const Row(
+                children: [
+                  Expanded(
+                    flex: 4,
+                    child: Text(
+                      '外部 Client ID',
+                      maxLines: 1,
+                      style: TextStyle(
+                        fontWeight: FontWeight.bold,
+                        fontSize: 12,
+                        color: _kGlassMutedText,
+                      ),
+                    ),
                   ),
-                ),
-                onPressed: isKicking ? null : () => _kickClient(cid),
-                child: const Text(
-                  '強制斷線',
-                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
-                ),
+                  Expanded(
+                    flex: 4,
+                    child: Text(
+                      '來源 IP / 連線時長',
+                      maxLines: 1,
+                      style: TextStyle(
+                        fontWeight: FontWeight.bold,
+                        fontSize: 12,
+                        color: _kGlassMutedText,
+                      ),
+                    ),
+                  ),
+                  SizedBox(
+                    width: 68,
+                    child: Text(
+                      '操作',
+                      maxLines: 1,
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontWeight: FontWeight.bold,
+                        fontSize: 12,
+                        color: _kGlassMutedText,
+                      ),
+                    ),
+                  ),
+                ],
               ),
-            );
-          },
+            ),
+            Divider(height: 1, color: Colors.white.withValues(alpha: 0.08)),
+            Expanded(
+              child: ListView.separated(
+                itemCount: filtered.length,
+                separatorBuilder: (_, _) => Divider(
+                  height: 1,
+                  color: Colors.white.withValues(alpha: 0.06),
+                ),
+                itemBuilder: (BuildContext context, int index) {
+                  final JsonRecord c = filtered[index];
+                  final String cid = (c['clientid'] ?? '').toString();
+                  final String ip =
+                      '${c['ip_address'] ?? '--'}:${c['port'] ?? ''}';
+                  final _DtuLinkAssessment q = _evaluateDtuLinkQuality(c);
+                  final bool isKicking = _kickingClientId == cid;
+
+                  return Container(
+                    color: index.isEven ? _kGlassRowEvenBg : _kGlassRowOddBg,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 10,
+                    ),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          flex: 4,
+                          child: Row(
+                            children: [
+                              const Icon(
+                                Icons.devices_other_rounded,
+                                color: Color(0xFF818CF8),
+                                size: 18,
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: SelectableText(
+                                  cid,
+                                  maxLines: 1,
+                                  style: const TextStyle(
+                                    fontFamily: 'Courier',
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: 12.5,
+                                    color: Colors.white,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        Expanded(
+                          flex: 4,
+                          child: Text(
+                            '$ip   ·   已連線 ${q.uptimeShort}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontFamily: 'Courier',
+                              fontSize: 12,
+                              color: _kGlassMutedText,
+                            ),
+                          ),
+                        ),
+                        SizedBox(
+                          width: 68,
+                          child: Center(
+                            child: OutlinedButton(
+                              style: OutlinedButton.styleFrom(
+                                foregroundColor: _kAccentRed,
+                                side: BorderSide(
+                                  color: _kAccentRed.withValues(alpha: 0.48),
+                                ),
+                                backgroundColor:
+                                    _kAccentRed.withValues(alpha: 0.08),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 5,
+                                ),
+                                minimumSize: Size.zero,
+                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(6),
+                                ),
+                              ),
+                              onPressed:
+                                  isKicking ? null : () => _kickClient(cid),
+                              child: const Text(
+                                '斷線',
+                                maxLines: 1,
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  );
+                },
+              ),
+            ),
+          ],
         ),
       ),
     );

@@ -99,10 +99,6 @@ class _DeviceInfoSettingsScreenState extends State<DeviceInfoSettingsScreen> {
   bool _isLoadingBatteries = true;
 
   SupabaseClient get _supabase => Supabase.instance.client;
-  bool get _isAdmin =>
-      widget.accountType == '系統管理員(root)' ||
-      widget.accountType == '系統管理員' ||
-      widget.accountType == 'admin';
 
   @override
   void initState() {
@@ -424,6 +420,7 @@ class _DeviceInfoSettingsScreenState extends State<DeviceInfoSettingsScreen> {
                     const SizedBox(height: 8),
                     Container(
                       height: 175,
+                      clipBehavior: Clip.antiAlias,
                       decoration: BoxDecoration(
                         color: _kInputFillBg,
                         borderRadius: BorderRadius.circular(10),
@@ -433,20 +430,23 @@ class _DeviceInfoSettingsScreenState extends State<DeviceInfoSettingsScreen> {
                           ? const Center(
                               child: Text('暫無資料，請掃描或手動輸入', style: TextStyle(color: Colors.white38, fontSize: 12.5)),
                             )
-                          : ListView.separated(
-                              itemCount: tempBats.length,
-                              separatorBuilder: (_, _) => Divider(height: 1, color: Colors.white.withValues(alpha: 0.06)),
-                              itemBuilder: (ctx, i) => ListTile(
-                                dense: true,
-                                leading: CircleAvatar(
-                                  radius: 11,
-                                  backgroundColor: _kAccentTeal.withValues(alpha: 0.2),
-                                  child: Text('${i + 1}', style: const TextStyle(fontSize: 10, color: _kAccentTeal, fontWeight: FontWeight.bold)),
-                                ),
-                                title: Text(tempBats[i], style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13.5, color: Colors.white)),
-                                trailing: IconButton(
-                                  icon: const Icon(Icons.remove_circle_outline_rounded, color: _kAccentRed, size: 18),
-                                  onPressed: () => setDialogState(() => tempBats.removeAt(i)),
+                          : Material(
+                              type: MaterialType.transparency,
+                              child: ListView.separated(
+                                itemCount: tempBats.length,
+                                separatorBuilder: (_, _) => Divider(height: 1, color: Colors.white.withValues(alpha: 0.06)),
+                                itemBuilder: (ctx, i) => ListTile(
+                                  dense: true,
+                                  leading: CircleAvatar(
+                                    radius: 11,
+                                    backgroundColor: _kAccentTeal.withValues(alpha: 0.2),
+                                    child: Text('${i + 1}', style: const TextStyle(fontSize: 10, color: _kAccentTeal, fontWeight: FontWeight.bold)),
+                                  ),
+                                  title: Text(tempBats[i], style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13.5, color: Colors.white)),
+                                  trailing: IconButton(
+                                    icon: const Icon(Icons.remove_circle_outline_rounded, color: _kAccentRed, size: 18),
+                                    onPressed: () => setDialogState(() => tempBats.removeAt(i)),
+                                  ),
                                 ),
                               ),
                             ),
@@ -580,37 +580,40 @@ class _DeviceInfoSettingsScreenState extends State<DeviceInfoSettingsScreen> {
             ),
           )
         else ...[
-          ListView.separated(
-            shrinkWrap: true,
-            physics: const NeverScrollableScrollPhysics(),
-            itemCount: displayBats.length,
-            separatorBuilder: (_, _) => Divider(height: 1, color: Colors.white.withValues(alpha: 0.10)),
-            itemBuilder: (context, index) {
-              final bat = displayBats[index];
-              return ListTile(
-                contentPadding: const EdgeInsets.symmetric(vertical: 2),
-                leading: Container(
-                  width: 44,
-                  height: 44,
-                  decoration: BoxDecoration(
-                    color: Colors.white.withValues(alpha: 0.92),
-                    borderRadius: BorderRadius.circular(8),
+          Material(
+            type: MaterialType.transparency,
+            child: ListView.separated(
+              shrinkWrap: true,
+              physics: const NeverScrollableScrollPhysics(),
+              itemCount: displayBats.length,
+              separatorBuilder: (_, _) => Divider(height: 1, color: Colors.white.withValues(alpha: 0.10)),
+              itemBuilder: (context, index) {
+                final bat = displayBats[index];
+                return ListTile(
+                  contentPadding: const EdgeInsets.symmetric(vertical: 2),
+                  leading: Container(
+                    width: 44,
+                    height: 44,
+                    decoration: BoxDecoration(
+                      color: Colors.white.withValues(alpha: 0.92),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(8),
+                      child: Image.asset('assets/images/bat_icon.png', fit: BoxFit.contain),
+                    ),
                   ),
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(8),
-                    child: Image.asset('assets/images/bat_icon.png', fit: BoxFit.contain),
-                  ),
-                ),
-                title: const Text('FT-IFS-B05', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: Colors.white)),
-                subtitle: Text('SN: ${bat['bat_sn']}', style: const TextStyle(fontSize: 12, color: Colors.white60)),
-                trailing: _isAdmin
-                    ? IconButton(
-                        icon: const Icon(Icons.delete_outline_rounded, color: _kAccentRed),
-                        onPressed: () => _deleteBattery(bat['id'], bat['bat_sn'].toString()),
-                      )
-                    : const SizedBox.shrink(),
-              );
-            },
+                  title: const Text('FT-IFS-B05', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: Colors.white)),
+                  subtitle: Text('SN: ${bat['bat_sn']}', style: const TextStyle(fontSize: 12, color: Colors.white60)),
+                  trailing: widget.isRootOrOwner
+                      ? IconButton(
+                          icon: const Icon(Icons.delete_outline_rounded, color: _kAccentRed),
+                          onPressed: () => _deleteBattery(bat['id'], bat['bat_sn'].toString()),
+                        )
+                      : const SizedBox.shrink(),
+                );
+              },
+            ),
           ),
           if (_batteries.length > 5)
             Padding(

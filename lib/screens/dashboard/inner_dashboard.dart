@@ -53,6 +53,7 @@ class _InnerDashboardNavigationState extends State<InnerDashboardNavigation> wit
   static final RegExp _urlRegExp = RegExp(r'(https?:\/\/[^\s]+)');
 
   int _currentIndex = 0;
+  late Set<int> _activatedTabs; // 👈 新增：記錄已實際點開過的分頁，未造訪前不預先掛載
   bool _isHomeDarkEnv = false;
 
   String _timeString = '';
@@ -91,6 +92,7 @@ class _InnerDashboardNavigationState extends State<InnerDashboardNavigation> wit
   void initState() {
     super.initState();
     _currentIndex = GlobalDeviceState.dashboardTabIndex;
+    _activatedTabs = {_currentIndex}; // 👈 僅先掛載當前所在分頁（通常為 0 總覽）
     _isDeviceOnline = widget.isInverterOnline;
 
     WidgetsBinding.instance.addObserver(this);
@@ -134,6 +136,7 @@ class _InnerDashboardNavigationState extends State<InnerDashboardNavigation> wit
     super.didUpdateWidget(oldWidget);
     if (oldWidget.deviceDbId != widget.deviceDbId || oldWidget.inverterSn != widget.inverterSn) {
       _isDeviceOnline = widget.isInverterOnline;
+      _activatedTabs = {_currentIndex};
       _refreshAllNotifications();
       _setupNotificationSubscription();
       _setupDeviceStatusSubscription();
@@ -690,7 +693,9 @@ class _InnerDashboardNavigationState extends State<InnerDashboardNavigation> wit
                                           String msgText = (noti['message'] ?? '').toString().replaceAll('\n', ' ');
                                           if (msgText.length > 35) msgText = '${msgText.substring(0, 35)} >>';
 
-                                          return ListTile(
+                                          return Material(
+                                            type: MaterialType.transparency,
+                                            child: ListTile(
                                             tileColor: isUnread ? _kAccentTeal.withValues(alpha: 0.07) : Colors.transparent,
                                             contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 6),
                                             leading: CircleAvatar(
@@ -721,6 +726,7 @@ class _InnerDashboardNavigationState extends State<InnerDashboardNavigation> wit
                                                 _isSelectedItemBroadcast = false;
                                               });
                                             },
+                                            ),
                                           );
                                         },
                                       ),
@@ -766,7 +772,9 @@ class _InnerDashboardNavigationState extends State<InnerDashboardNavigation> wit
                                           String msgText = (noti['message'] ?? '').toString().replaceAll('\n', ' ');
                                           if (msgText.length > 35) msgText = '${msgText.substring(0, 35)} >>';
 
-                                          return ListTile(
+                                          return Material(
+                                            type: MaterialType.transparency,
+                                            child: ListTile(
                                             tileColor: isUnread ? _kAccentAmber.withValues(alpha: 0.07) : Colors.transparent,
                                             contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 6),
                                             leading: CircleAvatar(
@@ -801,6 +809,7 @@ class _InnerDashboardNavigationState extends State<InnerDashboardNavigation> wit
                                                 _isSelectedItemBroadcast = true;
                                               });
                                             },
+                                            ),
                                           );
                                         },
                                       ),
@@ -916,6 +925,7 @@ class _InnerDashboardNavigationState extends State<InnerDashboardNavigation> wit
         if (!didPop && !isHomeTab) {
           setState(() {
             _currentIndex = 0;
+            _activatedTabs.add(0);
             GlobalDeviceState.dashboardTabIndex = 0;
           });
         }
@@ -988,6 +998,7 @@ class _InnerDashboardNavigationState extends State<InnerDashboardNavigation> wit
                     if (!isHomeTab) {
                       setState(() {
                         _currentIndex = 0;
+                        _activatedTabs.add(0);
                         GlobalDeviceState.dashboardTabIndex = 0;
                       });
                     } else {
@@ -1030,23 +1041,52 @@ class _InnerDashboardNavigationState extends State<InnerDashboardNavigation> wit
         body: IndexedStack(
           index: _currentIndex,
           children: [
-            HomeScreen(
-              timeString: _timeString,
-              lunarString: _lunarString,
-              deviceDbId: widget.deviceDbId,
-              customInverterName: widget.customInverterName,
-              isDeviceOnline: _isDeviceOnline,
-              accountType: widget.accountType,
-              inverterSn: widget.inverterSn,
-              onDarkEnvChanged: (isDark) {
-                if (mounted && _isHomeDarkEnv != isDark) {
-                  setState(() => _isHomeDarkEnv = isDark);
-                }
-              },
-            ),
-            AnalysisScreen(deviceDbId: widget.deviceDbId, isActive: _currentIndex == 1),
-            RawDataScreen(deviceDbId: widget.deviceDbId, inverterSn: widget.inverterSn),
-            AlarmListScreen(deviceDbId: widget.deviceDbId, inverterSn: widget.inverterSn),
+            _activatedTabs.contains(0)
+                ? TickerMode(
+                    enabled: _currentIndex == 0,
+                    child: HomeScreen(
+                      timeString: _timeString,
+                      lunarString: _lunarString,
+                      deviceDbId: widget.deviceDbId,
+                      customInverterName: widget.customInverterName,
+                      isDeviceOnline: _isDeviceOnline,
+                      accountType: widget.accountType,
+                      inverterSn: widget.inverterSn,
+                      onDarkEnvChanged: (isDark) {
+                        if (mounted && _isHomeDarkEnv != isDark) {
+                          setState(() => _isHomeDarkEnv = isDark);
+                        }
+                      },
+                    ),
+                  )
+                : const SizedBox.shrink(),
+            _activatedTabs.contains(1)
+                ? TickerMode(
+                    enabled: _currentIndex == 1,
+                    child: AnalysisScreen(
+                      deviceDbId: widget.deviceDbId,
+                      isActive: _currentIndex == 1,
+                    ),
+                  )
+                : const SizedBox.shrink(),
+            _activatedTabs.contains(2)
+                ? TickerMode(
+                    enabled: _currentIndex == 2,
+                    child: RawDataScreen(
+                      deviceDbId: widget.deviceDbId,
+                      inverterSn: widget.inverterSn,
+                    ),
+                  )
+                : const SizedBox.shrink(),
+            _activatedTabs.contains(3)
+                ? TickerMode(
+                    enabled: _currentIndex == 3,
+                    child: AlarmListScreen(
+                      deviceDbId: widget.deviceDbId,
+                      inverterSn: widget.inverterSn,
+                    ),
+                  )
+                : const SizedBox.shrink(),
           ],
         ),
         // 🎯 全天候曜石黑跨平台智慧底部導覽列（支援 Android 三鍵與 iOS 展開/直立安全區）
@@ -1084,6 +1124,7 @@ class _InnerDashboardNavigationState extends State<InnerDashboardNavigation> wit
                     onTap: (index) {
                       setState(() {
                         _currentIndex = index;
+                        _activatedTabs.add(index);
                         GlobalDeviceState.dashboardTabIndex = index;
                       });
                     },
