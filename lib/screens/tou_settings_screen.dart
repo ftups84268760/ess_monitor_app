@@ -1811,71 +1811,75 @@ class _TouSettingsScreenState extends State<TouSettingsScreen> {
                       children: [
                         _buildSectionHeader('季節模式設定', _kAccentTeal),
                         Container(
+                          clipBehavior: Clip.antiAlias,
                           decoration: _obsidianCardDecoration(radius: 16),
-                          child: AnimatedSize(
-                            duration: const Duration(milliseconds: 280),
-                            curve: Curves.easeOutCubic,
-                            alignment: Alignment.topCenter,
-                            child: Column(
-                              children: [
-                                SwitchListTile(
-                                  contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
-                                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-                                  activeThumbColor: Colors.black,
-                                  activeTrackColor: _kAccentTeal,
-                                  inactiveThumbColor: Colors.white60,
-                                  inactiveTrackColor: Colors.white12,
-                                  title: const Text(
-                                    '夏月 / 非夏月分季排程',
-                                    style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Colors.white),
-                                  ),
-                                  subtitle: const Text(
-                                    '開啟後可指定夏月區間，其餘月份自動套用非夏月排程',
-                                    style: TextStyle(fontSize: 11.5, color: Colors.white54),
-                                  ),
-                                  value: _isSeasonModeEnabled,
-                                  onChanged: (bool value) => setState(() => _isSeasonModeEnabled = value),
-                                ),
-                                if (_isSeasonModeEnabled) ...[
-                                  Divider(height: 1, color: Colors.white.withValues(alpha: 0.08)),
-                                  Padding(
-                                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                                    child: Row(
-                                      children: [
-                                        const Icon(Icons.calendar_month_rounded, size: 17, color: _kAccentAmber),
-                                        const SizedBox(width: 8),
-                                        const Text(
-                                          '夏月月份區間',
-                                          style: TextStyle(fontSize: 13, color: Colors.white70, fontWeight: FontWeight.w600),
-                                        ),
-                                        const Spacer(),
-                                        _buildMonthDropdown(_summerStartMonth, (val) {
-                                          if (val == null) return;
-                                          setState(() {
-                                            _summerStartMonth = val;
-                                            if (_summerStartMonth > _summerEndMonth) {
-                                              _summerEndMonth = _summerStartMonth;
-                                            }
-                                          });
-                                        }),
-                                        const Padding(
-                                          padding: EdgeInsets.symmetric(horizontal: 8),
-                                          child: Text('至', style: TextStyle(color: Colors.white54, fontSize: 12.5)),
-                                        ),
-                                        _buildMonthDropdown(_summerEndMonth, (val) {
-                                          if (val == null) return;
-                                          setState(() {
-                                            _summerEndMonth = val;
-                                            if (_summerEndMonth < _summerStartMonth) {
-                                              _summerStartMonth = _summerEndMonth;
-                                            }
-                                          });
-                                        }),
-                                      ],
+                          child: Material(
+                            type: MaterialType.transparency,
+                            child: AnimatedSize(
+                              duration: const Duration(milliseconds: 280),
+                              curve: Curves.easeOutCubic,
+                              alignment: Alignment.topCenter,
+                              child: Column(
+                                children: [
+                                  SwitchListTile(
+                                    contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
+                                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                                    activeThumbColor: Colors.black,
+                                    activeTrackColor: _kAccentTeal,
+                                    inactiveThumbColor: Colors.white60,
+                                    inactiveTrackColor: Colors.white12,
+                                    title: const Text(
+                                      '夏月 / 非夏月分季排程',
+                                      style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Colors.white),
                                     ),
+                                    subtitle: const Text(
+                                      '開啟後可指定夏月區間，其餘月份自動套用非夏月排程',
+                                      style: TextStyle(fontSize: 11.5, color: Colors.white54),
+                                    ),
+                                    value: _isSeasonModeEnabled,
+                                    onChanged: (bool value) => setState(() => _isSeasonModeEnabled = value),
                                   ),
+                                  if (_isSeasonModeEnabled) ...[
+                                    Divider(height: 1, color: Colors.white.withValues(alpha: 0.08)),
+                                    Padding(
+                                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                                      child: Row(
+                                        children: [
+                                          const Icon(Icons.calendar_month_rounded, size: 17, color: _kAccentAmber),
+                                          const SizedBox(width: 8),
+                                          const Text(
+                                            '夏月月份區間',
+                                            style: TextStyle(fontSize: 13, color: Colors.white70, fontWeight: FontWeight.w600),
+                                          ),
+                                          const Spacer(),
+                                          _buildMonthDropdown(_summerStartMonth, (val) {
+                                            if (val == null) return;
+                                            setState(() {
+                                              _summerStartMonth = val;
+                                              if (_summerStartMonth > _summerEndMonth) {
+                                                _summerEndMonth = _summerStartMonth;
+                                              }
+                                            });
+                                          }),
+                                          const Padding(
+                                            padding: EdgeInsets.symmetric(horizontal: 8),
+                                            child: Text('至', style: TextStyle(color: Colors.white54, fontSize: 12.5)),
+                                          ),
+                                          _buildMonthDropdown(_summerEndMonth, (val) {
+                                            if (val == null) return;
+                                            setState(() {
+                                              _summerEndMonth = val;
+                                              if (_summerEndMonth < _summerStartMonth) {
+                                                _summerStartMonth = _summerEndMonth;
+                                              }
+                                            });
+                                          }),
+                                        ],
+                                      ),
+                                    ),
+                                  ],
                                 ],
-                              ],
+                              ),
                             ),
                           ),
                         ),
@@ -1997,138 +2001,142 @@ class _TouSettingsScreenState extends State<TouSettingsScreen> {
 
     return Container(
       margin: const EdgeInsets.only(bottom: 12),
+      clipBehavior: Clip.antiAlias,
       decoration: _obsidianCardDecoration(radius: 16),
-      child: Theme(
-        data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
-        child: ExpansionTile(
-          tilePadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
-          iconColor: _kAccentTeal,
-          collapsedIconColor: Colors.white54,
-          title: Row(
-            children: [
-              Text(
-                title,
-                style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Colors.white),
-              ),
-              const Spacer(),
-              AnimatedContainer(
-                duration: const Duration(milliseconds: 220),
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2.5),
-                decoration: BoxDecoration(
-                  color: stateColor.withValues(alpha: isDisabled ? 0.10 : 0.18),
-                  borderRadius: BorderRadius.circular(6),
-                  border: Border.all(
-                    color: stateColor.withValues(alpha: isDisabled ? 0.18 : 0.40),
+      child: Material(
+        type: MaterialType.transparency,
+        child: Theme(
+          data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
+          child: ExpansionTile(
+            tilePadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
+            iconColor: _kAccentTeal,
+            collapsedIconColor: Colors.white54,
+            title: Row(
+              children: [
+                Text(
+                  title,
+                  style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Colors.white),
+                ),
+                const Spacer(),
+                AnimatedContainer(
+                  duration: const Duration(milliseconds: 220),
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2.5),
+                  decoration: BoxDecoration(
+                    color: stateColor.withValues(alpha: isDisabled ? 0.10 : 0.18),
+                    borderRadius: BorderRadius.circular(6),
+                    border: Border.all(
+                      color: stateColor.withValues(alpha: isDisabled ? 0.18 : 0.40),
+                    ),
+                  ),
+                  child: Text(
+                    stateLabel,
+                    style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: stateColor),
                   ),
                 ),
-                child: Text(
-                  stateLabel,
-                  style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: stateColor),
+                const SizedBox(width: 10),
+                Text(
+                  timeRangeStr,
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                    color: isDisabled ? Colors.white38 : Colors.white,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
                 ),
-              ),
-              const SizedBox(width: 10),
-              Text(
-                timeRangeStr,
-                style: TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w700,
-                  color: isDisabled ? Colors.white38 : Colors.white,
-                  fontFeatures: const [FontFeature.tabularFigures()],
+              ],
+            ),
+            children: [
+              Divider(height: 1, color: Colors.white.withValues(alpha: 0.08)),
+              Container(
+                padding: const EdgeInsets.all(16),
+                decoration: BoxDecoration(
+                  color: Colors.black.withValues(alpha: 0.22),
+                  borderRadius: const BorderRadius.vertical(bottom: Radius.circular(16)),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        const Text(
+                          '運行模式',
+                          style: TextStyle(fontSize: 12.5, color: Colors.white70, fontWeight: FontWeight.w600),
+                        ),
+                        _buildStateSegmentedControl(period),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    AnimatedContainer(
+                      duration: const Duration(milliseconds: 220),
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                      decoration: BoxDecoration(
+                        color: stateColor.withValues(alpha: 0.08),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: stateColor.withValues(alpha: 0.24)),
+                      ),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Icon(
+                            period.state == 0
+                                ? Icons.power_settings_new_rounded
+                                : (period.state == 1 ? Icons.bolt_rounded : Icons.electric_meter_outlined),
+                            size: 16,
+                            color: stateColor,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: AnimatedSwitcher(
+                              duration: const Duration(milliseconds: 200),
+                              layoutBuilder: (currentChild, previousChildren) => Stack(
+                                alignment: Alignment.centerLeft,
+                                children: [...previousChildren, ?currentChild],
+                              ),
+                              child: Text(
+                                _getStateDescription(period.state),
+                                key: ValueKey('desc_${period.state}'),
+                                style: const TextStyle(fontSize: 11.5, color: Colors.white70, height: 1.45),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                    AnimatedOpacity(
+                      duration: const Duration(milliseconds: 220),
+                      opacity: isDisabled ? 0.48 : 1.0,
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: _buildCompactTimeBox(
+                              label: '開始時間',
+                              timeText: TouPeriod.format24h(period.startTime),
+                              accentColor: _kAccentTeal,
+                              onTap: () => _selectTime(context, period, true),
+                            ),
+                          ),
+                          const Padding(
+                            padding: EdgeInsets.symmetric(horizontal: 10),
+                            child: Icon(Icons.arrow_forward_rounded, size: 16, color: Colors.white38),
+                          ),
+                          Expanded(
+                            child: _buildCompactTimeBox(
+                              label: '結束時間',
+                              timeText: TouPeriod.format24h(period.endTime),
+                              accentColor: _kAccentAmber,
+                              onTap: () => _selectTime(context, period, false),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
                 ),
               ),
             ],
           ),
-          children: [
-            Divider(height: 1, color: Colors.white.withValues(alpha: 0.08)),
-            Container(
-              padding: const EdgeInsets.all(16),
-              decoration: BoxDecoration(
-                color: Colors.black.withValues(alpha: 0.22),
-                borderRadius: const BorderRadius.vertical(bottom: Radius.circular(16)),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      const Text(
-                        '運行模式',
-                        style: TextStyle(fontSize: 12.5, color: Colors.white70, fontWeight: FontWeight.w600),
-                      ),
-                      _buildStateSegmentedControl(period),
-                    ],
-                  ),
-                  const SizedBox(height: 12),
-                  AnimatedContainer(
-                    duration: const Duration(milliseconds: 220),
-                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                    decoration: BoxDecoration(
-                      color: stateColor.withValues(alpha: 0.08),
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(color: stateColor.withValues(alpha: 0.24)),
-                    ),
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Icon(
-                          period.state == 0
-                              ? Icons.power_settings_new_rounded
-                              : (period.state == 1 ? Icons.bolt_rounded : Icons.electric_meter_outlined),
-                          size: 16,
-                          color: stateColor,
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: AnimatedSwitcher(
-                            duration: const Duration(milliseconds: 200),
-                            layoutBuilder: (currentChild, previousChildren) => Stack(
-                              alignment: Alignment.centerLeft,
-                              children: [...previousChildren, ?currentChild],
-                            ),
-                            child: Text(
-                              _getStateDescription(period.state),
-                              key: ValueKey('desc_${period.state}'),
-                              style: const TextStyle(fontSize: 11.5, color: Colors.white70, height: 1.45),
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 14),
-                  AnimatedOpacity(
-                    duration: const Duration(milliseconds: 220),
-                    opacity: isDisabled ? 0.48 : 1.0,
-                    child: Row(
-                      children: [
-                        Expanded(
-                          child: _buildCompactTimeBox(
-                            label: '開始時間',
-                            timeText: TouPeriod.format24h(period.startTime),
-                            accentColor: _kAccentTeal,
-                            onTap: () => _selectTime(context, period, true),
-                          ),
-                        ),
-                        const Padding(
-                          padding: EdgeInsets.symmetric(horizontal: 10),
-                          child: Icon(Icons.arrow_forward_rounded, size: 16, color: Colors.white38),
-                        ),
-                        Expanded(
-                          child: _buildCompactTimeBox(
-                            label: '結束時間',
-                            timeText: TouPeriod.format24h(period.endTime),
-                            accentColor: _kAccentAmber,
-                            onTap: () => _selectTime(context, period, false),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ],
         ),
       ),
     );

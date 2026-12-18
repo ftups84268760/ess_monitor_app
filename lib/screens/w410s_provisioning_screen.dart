@@ -721,7 +721,7 @@ class _W410sProvisioningScreenState extends State<W410sProvisioningScreen> {
         'name': '儲能主機_$inverterSn',
         'address': '尚未設定',
         'electricity_tariff': '一般累進表燈(住商)',
-        'is_online': true,
+        'is_online': false,
         'tou_settings': {
           'isSeasonModeEnabled': false,
           'summerStartMonth': 6,

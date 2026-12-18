@@ -31,13 +31,13 @@ enum AppLayoutMode {
 }
 
 extension LayoutContextExtension on BuildContext {
-  /// 取得當前的三態佈局模式：先區分「瀏覽器 vs 手機」，若為手機再以寬度區分「寬版 vs 窄版」
+  /// 取得當前的三態佈局模式：先區分「瀏覽器 vs 手機」，若為手機再以「短邊長度」區分「展開寬版 vs 手機窄版」
   AppLayoutMode get layoutMode {
     if (kIsWeb) return AppLayoutMode.web;
 
-    final double width = MediaQuery.of(this).size.width;
-    // 螢幕寬度大於等於 650 pt 時視為「手機寬版」(涵蓋 iPhone Duo 展開與平板)
-    if (width >= 650) {
+    // 在 BuildContext 的 extension 內需傳入 this
+    final double shortestSide = MediaQuery.sizeOf(this).shortestSide;
+    if (shortestSide >= 580) {
       return AppLayoutMode.mobileWide;
     }
     return AppLayoutMode.mobileCompact;

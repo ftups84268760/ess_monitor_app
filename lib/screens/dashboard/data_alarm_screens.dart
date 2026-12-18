@@ -435,30 +435,34 @@ class _RawDataScreenState extends State<RawDataScreen> with WidgetsBindingObserv
     required List<Widget> items,
   }) {
     return Container(
+      clipBehavior: Clip.antiAlias,
       decoration: _obsidianCardDecoration(radius: 16),
-      child: Theme(
-        data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
-        child: ExpansionTile(
-          initiallyExpanded: true,
-          iconColor: _kAccentTeal,
-          collapsedIconColor: Colors.white54,
-          leading: CircleAvatar(
-            radius: 16,
-            backgroundColor: color.withValues(alpha: 0.16),
-            child: Icon(icon, color: color, size: 18),
-          ),
-          title: Text(title, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: Colors.white)),
-          children: [
-            Divider(color: Colors.white.withValues(alpha: 0.08), height: 1),
-            Container(
-              decoration: BoxDecoration(
-                color: Colors.black.withValues(alpha: 0.25),
-                borderRadius: const BorderRadius.vertical(bottom: Radius.circular(16)),
-              ),
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-              child: Column(children: items),
+      child: Material(
+        type: MaterialType.transparency,
+        child: Theme(
+          data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
+          child: ExpansionTile(
+            initiallyExpanded: true,
+            iconColor: _kAccentTeal,
+            collapsedIconColor: Colors.white54,
+            leading: CircleAvatar(
+              radius: 16,
+              backgroundColor: color.withValues(alpha: 0.16),
+              child: Icon(icon, color: color, size: 18),
             ),
-          ],
+            title: Text(title, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: Colors.white)),
+            children: [
+              Divider(color: Colors.white.withValues(alpha: 0.08), height: 1),
+              Container(
+                decoration: BoxDecoration(
+                  color: Colors.black.withValues(alpha: 0.25),
+                  borderRadius: const BorderRadius.vertical(bottom: Radius.circular(16)),
+                ),
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                child: Column(children: items),
+              ),
+            ],
+          ),
         ),
       ),
     );

@@ -175,6 +175,8 @@ class _SettingsSubMenuScreenState extends State<SettingsSubMenuScreen> {
   @override
   Widget build(BuildContext context) {
     final bool isRoot = widget.accountType == '系統管理員(root)';
+    final bool isAdmin =
+        isRoot || widget.accountType == '系統管理員' || widget.accountType == 'admin';
 
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: SystemUiOverlayStyle.light,
@@ -272,6 +274,7 @@ class _SettingsSubMenuScreenState extends State<SettingsSubMenuScreen> {
                               inverterSn: widget.inverterSn ?? '',
                               isRootOrOwner: _isRootOrOwner,
                               isRoot: isRoot,
+                              isAdmin: isAdmin,
                             ),
                           ),
                           const SizedBox(height: 24),
@@ -491,25 +494,29 @@ class _PushNotificationSettingsScreenState extends State<PushNotificationSetting
                   padding: const EdgeInsets.all(16.0),
                   children: [
                     Container(
+                      clipBehavior: Clip.antiAlias,
                       decoration: _obsidianCardDecoration(radius: 16),
-                      child: SwitchListTile(
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-                        secondary: Container(
-                          padding: const EdgeInsets.all(8),
-                          decoration: BoxDecoration(
-                            color: _kAccentTeal.withValues(alpha: 0.15),
-                            borderRadius: BorderRadius.circular(10),
+                      child: Material(
+                        type: MaterialType.transparency,
+                        child: SwitchListTile(
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                          secondary: Container(
+                            padding: const EdgeInsets.all(8),
+                            decoration: BoxDecoration(
+                              color: _kAccentTeal.withValues(alpha: 0.15),
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: const Icon(Icons.notifications_active_rounded, color: _kAccentTeal, size: 20),
                           ),
-                          child: const Icon(Icons.notifications_active_rounded, color: _kAccentTeal, size: 20),
+                          title: const Text('允許所有系統推播通知', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Colors.white)),
+                          subtitle: const Text('關閉後將暫停接收所有警告與提示', style: TextStyle(fontSize: 11, color: Colors.white54)),
+                          activeThumbColor: Colors.black,
+                          activeTrackColor: _kAccentTeal,
+                          inactiveThumbColor: Colors.white60,
+                          inactiveTrackColor: Colors.white12,
+                          value: isMasterEnabled,
+                          onChanged: _updateMasterToggle,
                         ),
-                        title: const Text('允許所有系統推播通知', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Colors.white)),
-                        subtitle: const Text('關閉後將暫停接收所有警告與提示', style: TextStyle(fontSize: 11, color: Colors.white54)),
-                        activeThumbColor: Colors.black,
-                        activeTrackColor: _kAccentTeal,
-                        inactiveThumbColor: Colors.white60,
-                        inactiveTrackColor: Colors.white12,
-                        value: isMasterEnabled,
-                        onChanged: _updateMasterToggle,
                       ),
                     ),
                     const SizedBox(height: 24),
@@ -568,16 +575,19 @@ class _PushNotificationSettingsScreenState extends State<PushNotificationSetting
   }
 
   Widget _buildSwitchTile(String title, String subtitle, bool value, ValueChanged<bool> onChanged) {
-    return SwitchListTile(
-      dense: true,
-      activeThumbColor: Colors.black,
-      activeTrackColor: _kAccentTeal,
-      inactiveThumbColor: Colors.white60,
-      inactiveTrackColor: Colors.white12,
-      title: Text(title, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: Colors.white)),
-      subtitle: Text(subtitle, style: const TextStyle(fontSize: 11, color: Colors.white54)),
-      value: value,
-      onChanged: onChanged,
+    return Material(
+      type: MaterialType.transparency,
+      child: SwitchListTile(
+        dense: true,
+        activeThumbColor: Colors.black,
+        activeTrackColor: _kAccentTeal,
+        inactiveThumbColor: Colors.white60,
+        inactiveTrackColor: Colors.white12,
+        title: Text(title, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: Colors.white)),
+        subtitle: Text(subtitle, style: const TextStyle(fontSize: 11, color: Colors.white54)),
+        value: value,
+        onChanged: onChanged,
+      ),
     );
   }
 }
@@ -2453,7 +2463,10 @@ class _WeatherForecastScreenState extends State<WeatherForecastScreen> {
             ),
           ),
           padding: const EdgeInsets.symmetric(horizontal: 20.0, vertical: 16.0),
-          child: child,
+          child: Material(
+            type: MaterialType.transparency,
+            child: child,
+          ),
         ),
       ),
     );

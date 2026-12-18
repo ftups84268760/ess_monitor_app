@@ -133,6 +133,8 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> with Widget
 
   void _startHourCheckTimer() {
     _sidebarTimeTimer?.cancel();
+    // 🎯 每秒僅做一次純整數比對（耗時 < 0.001ms），不跨小時絕不觸發 setState；
+    //    確保實機跨整點或模擬器手動切換時間時，左側毛玻璃 1 秒內立即同步換色！
     _sidebarTimeTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       final int nowHour = DateTime.now().hour;
       if (mounted && nowHour != _currentHour) {
@@ -216,6 +218,41 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> with Widget
       const Color(0xFF115E59).withValues(alpha: 0.34),
       const Color(0xFF091E26).withValues(alpha: 0.56),
     ];
+  }
+
+  // 🎯 與 WeatherPainter 對齊的靜態天空色溫底板（供左側毛玻璃透色，0% 每幀粒子重繪消耗）
+  List<Color> _getSkyBackdropColors(WeatherCondition condition) {
+    final bool isNight = _currentHour >= 18 || _currentHour < 6;
+    switch (condition) {
+      case WeatherCondition.typhoon:
+        return const [Color(0xFF141E27), Color(0xFF2C3E50)];
+      case WeatherCondition.thunderstorm:
+      case WeatherCondition.rainy:
+      case WeatherCondition.cloudy:
+        return isNight
+            ? const [Color(0xFF0E1726), Color(0xFF1E2D42)]
+            : const [Color(0xFF8A95A5), Color(0xFF5D6D7E)];
+      case WeatherCondition.snow:
+        return isNight
+            ? const [Color(0xFF1E293B), Color(0xFF475569)]
+            : const [Color(0xFF9EACB9), Color(0xFFD3DDE6)];
+      case WeatherCondition.sunny:
+      case WeatherCondition.partlyCloudy:
+        if (_currentHour >= 6 && _currentHour < 9) {
+          return const [Color(0xFF56CCF2), Color(0xFF2F80ED)];
+        }
+        if (_currentHour >= 9 && _currentHour < 17) {
+          return const [Color(0xFF2E79BA), Color(0xFF66A6FF)];
+        }
+        if (_currentHour >= 17 && _currentHour < 18) {
+          return const [Color(0xFF203A43), Color(0xFFFDBB2D)];
+        }
+        return const [
+          Color(0xFF020611),
+          Color(0xFF071936),
+          Color(0xFF0C274E),
+        ];
+    }
   }
 
   Future<void> _syncUserProfileFromServer({bool forceBustAvatar = false}) async {
@@ -559,35 +596,41 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> with Widget
     return IndexedStack(
       index: _currentIndex,
       children: [
-        Navigator(
-          key: _monitorNavigatorKey,
-          observers: [_monitorNavObserver],
-          onGenerateRoute: (_) {
-            return MaterialPageRoute(
-              builder: (_) => DeviceListScreen(
-                onSelectedInverterChanged: (deviceDbId, isOnline, customName, sn) {
-                  if (mounted) setState(() {});
-                },
-                accountType: _globalRole,
-              ),
-            );
-          },
+        TickerMode(
+          enabled: _currentIndex == 0,
+          child: Navigator(
+            key: _monitorNavigatorKey,
+            observers: [_monitorNavObserver],
+            onGenerateRoute: (_) {
+              return MaterialPageRoute(
+                builder: (_) => DeviceListScreen(
+                  onSelectedInverterChanged: (deviceDbId, isOnline, customName, sn) {
+                    if (mounted) setState(() {});
+                  },
+                  accountType: _globalRole,
+                ),
+              );
+            },
+          ),
         ),
-        Navigator(
-          key: _profileNavigatorKey,
-          observers: [_profileNavObserver],
-          onGenerateRoute: (_) {
-            return MaterialPageRoute(
-              builder: (_) => ProfileScreen(
-                nickname: _globalNickname,
-                accountType: _globalRole,
-                userEmail: _globalEmail,
-                avatarUrl: _globalAvatarUrl,
-                onLogout: widget.onLogout,
-                onProfileDataChanged: () => _syncUserProfileFromServer(forceBustAvatar: true),
-              ),
-            );
-          },
+        TickerMode(
+          enabled: _currentIndex == 1,
+          child: Navigator(
+            key: _profileNavigatorKey,
+            observers: [_profileNavObserver],
+            onGenerateRoute: (_) {
+              return MaterialPageRoute(
+                builder: (_) => ProfileScreen(
+                  nickname: _globalNickname,
+                  accountType: _globalRole,
+                  userEmail: _globalEmail,
+                  avatarUrl: _globalAvatarUrl,
+                  onLogout: widget.onLogout,
+                  onProfileDataChanged: () => _syncUserProfileFromServer(forceBustAvatar: true),
+                ),
+              );
+            },
+          ),
         ),
       ],
     );
@@ -644,19 +687,23 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> with Widget
                   children: [
                     // 僅在手機寬版進入逆變器監控頁時渲染底層天氣，讓左側毛玻璃透出真實天空色調
                     if (showLiveWeatherBackdrop)
-                      Positioned.fill(
-                        child: RepaintBoundary(
-                          child: AnimatedSwitcher(
-                            duration: const Duration(milliseconds: 400),
-                            child: RealisticWeatherBg(
-                              key: ValueKey('wide_bg_${_currentHour}_$effectiveBgCondition'),
-                              condition: effectiveBgCondition,
-                              child: const SizedBox.shrink(),
+                      Positioned(
+                        top: 0,
+                        bottom: 0,
+                        left: 0,
+                        width: _sidebarWidth,
+                        child: AnimatedContainer(
+                          duration: const Duration(milliseconds: 500),
+                          curve: Curves.easeInOut,
+                          decoration: BoxDecoration(
+                            gradient: LinearGradient(
+                              begin: Alignment.topCenter,
+                              end: Alignment.bottomCenter,
+                              colors: _getSkyBackdropColors(effectiveBgCondition),
                             ),
                           ),
                         ),
                       ),
-
                     Positioned.fill(
                       left: isMobileWide ? _sidebarWidth : 0.0,
                       child: _buildSharedBodyContent(),

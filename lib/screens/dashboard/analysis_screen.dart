@@ -245,7 +245,9 @@ class _AnalysisScreenState extends State<AnalysisScreen> with SingleTickerProvid
   void _startTimer() {
     _realtimeRefreshTimer?.cancel();
     _realtimeRefreshTimer = Timer.periodic(const Duration(seconds: 300), (_) {
-      _fetchAllAnalysisData(isSilent: true, forceRefreshPeriodSavings: true);
+      // 🎯 使用者不在「分析」分頁時不浪費背景輪詢；且保留當月/當年快取不每 5 分鐘重掃整年資料
+      if (!mounted || !widget.isActive) return;
+      _fetchAllAnalysisData(isSilent: true, forceRefreshPeriodSavings: false);
     });
   }
 
@@ -278,8 +280,12 @@ class _AnalysisScreenState extends State<AnalysisScreen> with SingleTickerProvid
       _setupDeviceTariffSubscription();
       _fetchAllAnalysisData(forceRefreshPeriodSavings: true);
     } else if (!oldWidget.isActive && widget.isActive) {
-      // 使用者剛從其他分頁切進「分析」頁，立即校驗電價方案是否變動
+      // 使用者剛從其他分頁切進「分析」頁，立即校驗電價方案並靜默同步今日收益
       _syncTariffFromDb();
+      final String sn = _cachedSn ?? '';
+      if (sn.isNotEmpty && _isViewingToday) {
+        _fetchSavingsData(sn, isSilent: true, forcePeriodRefresh: false);
+      }
     }
   }
 
@@ -1007,17 +1013,31 @@ class _AnalysisScreenState extends State<AnalysisScreen> with SingleTickerProvid
                         onPanUpdate: (d) => _touchPosNotifier.value = d.localPosition,
                         onPanEnd: (_) => _touchPosNotifier.value = null,
                         onPanCancel: () => _touchPosNotifier.value = null,
-                        child: ValueListenableBuilder<Offset?>(
-                          valueListenable: _touchPosNotifier,
-                          builder: (context, touchPos, _) => CustomPaint(
-                            size: Size.infinite,
-                            painter: SavingsBarChartPainter(
-                              savingsData: _dailySavingsData,
-                              touchPosition: touchPos,
-                              maxSavings: maxS,
-                              isDarkTheme: true,
+                        child: Stack(
+                          fit: StackFit.expand,
+                          children: [
+                            RepaintBoundary(
+                              child: CustomPaint(
+                                size: Size.infinite,
+                                painter: SavingsBarChartPainter(
+                                  savingsData: _dailySavingsData,
+                                  maxSavings: maxS,
+                                  isDarkTheme: true,
+                                  drawTouchOverlay: false,
+                                ),
+                              ),
                             ),
-                          ),
+                            RepaintBoundary(
+                              child: CustomPaint(
+                                size: Size.infinite,
+                                painter: SavingsBarTooltipPainter(
+                                  savingsData: _dailySavingsData,
+                                  touchListenable: _touchPosNotifier,
+                                  isDarkTheme: true,
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
                       ),
           ),
@@ -1161,21 +1181,38 @@ class _AnalysisScreenState extends State<AnalysisScreen> with SingleTickerProvid
               onPanUpdate: (d) => _touchPosNotifier.value = d.localPosition,
               onPanEnd: (_) => _touchPosNotifier.value = null,
               onPanCancel: () => _touchPosNotifier.value = null,
-              child: ValueListenableBuilder<Offset?>(
-                valueListenable: _touchPosNotifier,
-                builder: (context, touchPos, _) => CustomPaint(
-                  size: Size.infinite,
-                  painter: DualAxisPowerChartPainter(
-                    historyTest: _historyTelemetryList,
-                    historyInvPs: _historyInvPsList,
-                    chartMode: mode,
-                    touchPosition: touchPos,
-                    maxY: maxY,
-                    tariffMode: _tariffMode,
-                    selectedDate: selectedDate,
-                    isDarkTheme: true,
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  RepaintBoundary(
+                    child: CustomPaint(
+                      size: Size.infinite,
+                      painter: DualAxisPowerChartPainter(
+                        historyTest: _historyTelemetryList,
+                        historyInvPs: _historyInvPsList,
+                        chartMode: mode,
+                        maxY: maxY,
+                        tariffMode: _tariffMode,
+                        selectedDate: selectedDate,
+                        isDarkTheme: true,
+                        drawTouchOverlay: false,
+                      ),
+                    ),
                   ),
-                ),
+                  RepaintBoundary(
+                    child: CustomPaint(
+                      size: Size.infinite,
+                      painter: DualAxisPowerTooltipPainter(
+                        historyTest: _historyTelemetryList,
+                        historyInvPs: _historyInvPsList,
+                        chartMode: mode,
+                        touchListenable: _touchPosNotifier,
+                        maxY: maxY,
+                        isDarkTheme: true,
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ),
           ),
