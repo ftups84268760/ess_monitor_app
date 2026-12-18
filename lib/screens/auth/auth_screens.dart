@@ -1,12 +1,14 @@
 import 'dart:async';
 import 'dart:ui';
+import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../core/constants.dart';
-import '/utils/audit_logger.dart';
+import '../../utils/audit_logger.dart';
 
 // ==========================================
 // 🎨 共用 Tesla 曜石黑高質感色票與輔助工具
@@ -49,7 +51,10 @@ String _getFriendlyAuthError(dynamic error) {
   if (lower.contains('same_password') || lower.contains('different from the old password')) {
     return '新密碼不可與先前使用的舊密碼相同。';
   }
-  if (lower.contains('socketexception') || lower.contains('failed host lookup') || lower.contains('network')) {
+  if (lower.contains('socketexception') ||
+      lower.contains('clientexception') ||
+      lower.contains('failed host lookup') ||
+      lower.contains('network')) {
     return '無法連線至雲端伺服器，請檢查您的網路連線狀態。';
   }
   return '認證處理發生異常，請稍後再試。';
@@ -139,7 +144,9 @@ class _LoginScreenState extends State<LoginScreen> with WidgetsBindingObserver {
   bool _isLoading = false;
   bool _obscurePassword = true;
   bool _isServerConnected = false;
+  bool _isCheckingConnection = false;
   Timer? _heartbeatTimer;
+  StreamSubscription<List<ConnectivityResult>>? _connectivitySubscription;
 
   SupabaseClient get _supabase => Supabase.instance.client;
 
@@ -148,16 +155,37 @@ class _LoginScreenState extends State<LoginScreen> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _loadSavedCredentials();
+    _initConnectivityWatch();
     _startHeartbeatCheck();
+  }
+
+  void _initConnectivityWatch() {
+    _connectivitySubscription = Connectivity().onConnectivityChanged.listen(
+      (List<ConnectivityResult> results) {
+        final bool hasInterface =
+            results.any((r) => r != ConnectivityResult.none);
+        if (!hasInterface) {
+          // 開啟飛航或關閉所有網路介面時，立即切為紅燈斷線狀態
+          if (_isServerConnected && mounted) {
+            setState(() => _isServerConnected = false);
+          }
+        } else {
+          // 網路介面恢復時，立即觸發一次真實雲端連線檢查
+          _checkConnection();
+        }
+      },
+    );
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
-      Future.delayed(const Duration(seconds: 2), () {
+      _checkConnection();
+      Future.delayed(const Duration(seconds: 1), () {
         if (mounted) _startHeartbeatCheck();
       });
-    } else if (state == AppLifecycleState.paused || state == AppLifecycleState.inactive) {
+    } else if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive) {
       _heartbeatTimer?.cancel();
     }
   }
@@ -165,6 +193,7 @@ class _LoginScreenState extends State<LoginScreen> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _connectivitySubscription?.cancel();
     _heartbeatTimer?.cancel();
     _emailController.dispose();
     _passwordController.dispose();
@@ -174,12 +203,46 @@ class _LoginScreenState extends State<LoginScreen> with WidgetsBindingObserver {
   void _startHeartbeatCheck() {
     _heartbeatTimer?.cancel();
     _checkConnection();
-    _heartbeatTimer = Timer.periodic(const Duration(seconds: 3), (_) => _checkConnection());
+    _heartbeatTimer =
+        Timer.periodic(const Duration(seconds: 5), (_) => _checkConnection());
   }
 
   Future<void> _checkConnection() async {
-    if (!_isServerConnected && mounted) {
-      setState(() => _isServerConnected = true);
+    if (_isCheckingConnection) return;
+    _isCheckingConnection = true;
+
+    try {
+      // 1. 先檢查作業系統網卡狀態（飛航模式 / Wi-Fi 與行動數據皆關閉時直接判定離線）
+      final List<ConnectivityResult> netResults =
+          await Connectivity().checkConnectivity();
+      final bool hasInterface =
+          netResults.any((r) => r != ConnectivityResult.none);
+
+      if (!hasInterface) {
+        if (_isServerConnected && mounted) {
+          setState(() => _isServerConnected = false);
+        }
+        return;
+      }
+
+      // 2. 向 Supabase Auth 健康端點發送真實輕量請求，繞過本機 DNS 快取造成的假綠燈
+      final Uri healthUri = Uri.parse('$supabaseUrl/auth/v1/health');
+      final http.Response response = await http.get(
+        healthUri,
+        headers: {'apikey': supabaseAnonKey},
+      ).timeout(const Duration(seconds: 3));
+
+      final bool isReachable =
+          response.statusCode >= 200 && response.statusCode < 500;
+      if (_isServerConnected != isReachable && mounted) {
+        setState(() => _isServerConnected = isReachable);
+      }
+    } catch (_) {
+      if (_isServerConnected && mounted) {
+        setState(() => _isServerConnected = false);
+      }
+    } finally {
+      _isCheckingConnection = false;
     }
   }
 
@@ -196,6 +259,10 @@ class _LoginScreenState extends State<LoginScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _handleLogin() async {
+    // 若燈號目前為斷線，按下登入瞬間再即時重測一次，避免剛開回網路時誤擋
+    if (!_isServerConnected) {
+      await _checkConnection();
+    }
     if (!_isServerConnected) {
       _showErrorDialog('目前無網路連線，請檢查您的 Wi-Fi 或行動網路設定。');
       return;
