@@ -98,11 +98,6 @@ class EnergyFlowPainter extends CustomPainter {
   ];
 
   static const _DoubleList _cometStepAlphas = [0.05, 0.07, 0.09, 0.12, 0.16, 0.20, 0.25, 0.34];
-  static const _DoubleGrid _webHeadLayers = [
-    [6.5, 0.15],
-    [4.5, 0.28],
-    [3.0, 0.48],
-  ];
 
   EnergyFlowPainter({
     this.animation,
@@ -128,7 +123,7 @@ class EnergyFlowPainter extends CustomPainter {
       )
       ..scaleByVector3(vector_math.Vector3(scaleX, scaleY, 1.0));
 
-    final Offset shadowOffset = Offset(3.5 * strokeScale, 2.0 * strokeScale);
+    final Offset shadowOffset = Offset(1.7 * strokeScale, 0.3 * strokeScale);
 
     _cachedBasePaths.forEach((String svgKey, Path basePath) {
       final Path finalPath = basePath.transform(transformMatrix.storage);
@@ -229,23 +224,24 @@ class EnergyFlowPainter extends CustomPainter {
       final Path finalPath = cached.finalPath;
       final Path shadowPath = cached.shadowPath;
 
+      // 1. 貼牆右側微影（讓實體導管穩穩「貼合」在 3D 牆面上）
       if (!kIsWeb) {
         canvas.drawPath(
           shadowPath,
           Paint()
-            ..color = Colors.black.withValues(alpha: 0.28)
+            ..color = Colors.black.withValues(alpha: isDarkEnv ? 0.56 : 0.40)
             ..style = PaintingStyle.stroke
-            ..strokeWidth = 2.8 * strokeScale
+            ..strokeWidth = 3.0 * strokeScale
             ..strokeCap = StrokeCap.round
             ..strokeJoin = StrokeJoin.round
-            ..maskFilter = MaskFilter.blur(BlurStyle.normal, 3.0 * strokeScale),
+            ..maskFilter = MaskFilter.blur(BlurStyle.normal, 1.3 * strokeScale),
         );
       } else {
-        for (double w = 6.0; w >= 2.5; w -= 1.75) {
+        for (double w = 4.4; w >= 2.0; w -= 1.2) {
           canvas.drawPath(
             shadowPath,
             Paint()
-              ..color = Colors.black.withValues(alpha: 0.07)
+              ..color = Colors.black.withValues(alpha: isDarkEnv ? 0.16 : 0.11)
               ..style = PaintingStyle.stroke
               ..strokeWidth = w * strokeScale
               ..strokeCap = StrokeCap.round
@@ -254,27 +250,29 @@ class EnergyFlowPainter extends CustomPainter {
         }
       }
 
-      if (config.isActive) {
-        final Paint activeGlowPaint = Paint()
-          ..color = config.particleColor.withValues(alpha: kIsWeb ? 0.16 : 0.22)
+      // 2. Tesla 風格 3D 深炭黑實體導管 (Conduit) 底槽：未通電時低調融入建築，不再泛灰白
+      final Color conduitBaseColor = isDarkEnv
+          ? const Color(0xFF141B26).withValues(alpha: 0.92)
+          : const Color(0xFF1E293B).withValues(alpha: 0.88);
+      canvas.drawPath(
+        finalPath,
+        Paint()
+          ..color = conduitBaseColor
           ..style = PaintingStyle.stroke
-          ..strokeWidth = (kIsWeb ? 5.0 : 4.6) * strokeScale
+          ..strokeWidth = 3.0 * strokeScale
           ..strokeCap = StrokeCap.round
-          ..strokeJoin = StrokeJoin.round;
-        if (!kIsWeb) {
-          activeGlowPaint.maskFilter = MaskFilter.blur(BlurStyle.normal, 2.5 * strokeScale);
-        }
-        canvas.drawPath(finalPath, activeGlowPaint);
-      }
+          ..strokeJoin = StrokeJoin.round,
+      );
 
+      // 3. 導管表面極細微環境受光稜線（賦予圓管立體厚度感；通電時帶一點極微弱的餘光，絕不整條發亮）
       canvas.drawPath(
         finalPath,
         Paint()
           ..color = config.isActive
-              ? Color.lerp(config.baseLineColor, config.particleColor, 0.52)!
-              : config.baseLineColor
+              ? config.particleColor.withValues(alpha: isDarkEnv ? 0.22 : 0.16)
+              : Colors.white.withValues(alpha: isDarkEnv ? 0.08 : 0.14)
           ..style = PaintingStyle.stroke
-          ..strokeWidth = 2.6 * strokeScale
+          ..strokeWidth = 1.2 * strokeScale
           ..strokeCap = StrokeCap.round
           ..strokeJoin = StrokeJoin.round,
       );
@@ -293,31 +291,54 @@ class EnergyFlowPainter extends CustomPainter {
         }
       }
 
+      // 4. Tesla 風格「管內流線型光梭 (Light Streak)」：無突兀圓珠，只在光束經過處綻放高對比漸層光核
       for (final PathMetric pathMetric in cached.metrics) {
         final double totalLength = pathMetric.length;
         if (totalLength <= 1.0) continue;
 
-        final double beamLength = (totalLength * 0.55).clamp(14.0 * strokeScale, 80.0 * pathScale);
+        final double beamLength =
+            (totalLength * 0.42).clamp(16.0 * strokeScale, 72.0 * pathScale);
         final double travelDist = localProgress * (totalLength + beamLength);
-        final double headOffset = config.isReverse ? (totalLength - travelDist) : travelDist;
+        final double headOffset =
+            config.isReverse ? (totalLength - travelDist) : travelDist;
 
-        if (!kIsWeb) {
-          final double glowStart = (config.isReverse ? headOffset : headOffset - beamLength).clamp(0.0, totalLength);
-          final double glowEnd = (config.isReverse ? headOffset + beamLength : headOffset).clamp(0.0, totalLength);
-          if (glowEnd - glowStart > 0.5) {
+        // 4A. 光梭專屬外擴柔光（僅包覆光梭經過的區段，照亮局部牆面）
+        final double glowStart =
+            (config.isReverse ? headOffset : headOffset - beamLength)
+                .clamp(0.0, totalLength);
+        final double glowEnd =
+            (config.isReverse ? headOffset + beamLength : headOffset)
+                .clamp(0.0, totalLength);
+        if (glowEnd - glowStart > 0.5) {
+          final Path glowSegment = pathMetric.extractPath(glowStart, glowEnd);
+          if (!kIsWeb) {
             canvas.drawPath(
-              pathMetric.extractPath(glowStart, glowEnd),
+              glowSegment,
               Paint()
-                ..color = config.particleColor.withValues(alpha: 0.38)
+                ..color = config.particleColor
+                    .withValues(alpha: isDarkEnv ? 0.55 : 0.42)
                 ..style = PaintingStyle.stroke
-                ..strokeWidth = 4.2 * strokeScale
+                ..strokeWidth = 5.2 * strokeScale
                 ..strokeCap = StrokeCap.round
                 ..strokeJoin = StrokeJoin.round
-                ..maskFilter = MaskFilter.blur(BlurStyle.normal, 2.8 * strokeScale),
+                ..maskFilter =
+                    MaskFilter.blur(BlurStyle.normal, 3.6 * strokeScale),
+            );
+          } else {
+            canvas.drawPath(
+              glowSegment,
+              Paint()
+                ..color = config.particleColor
+                    .withValues(alpha: isDarkEnv ? 0.24 : 0.18)
+                ..style = PaintingStyle.stroke
+                ..strokeWidth = 5.6 * strokeScale
+                ..strokeCap = StrokeCap.round
+                ..strokeJoin = StrokeJoin.round,
             );
           }
         }
 
+        // 4B. 漸層尾跡至前端亮白核心的流線光梭（取代原本的圓形光點）
         final int cometSteps = _cometStepAlphas.length;
         for (int i = 0; i < cometSteps; i++) {
           final double frac = i / cometSteps;
@@ -332,54 +353,26 @@ class EnergyFlowPainter extends CustomPainter {
 
           if (segEnd - segStart <= 0.3) continue;
 
-          final double widthFactor = 1.5 + (1.4 * (i / (cometSteps - 1)));
+          final double ratio = i / (cometSteps - 1);
+          // 越接近前端越亮白、線寬精準貼合在 3.0 導管內部 (1.2 -> 2.4)
+          final double widthFactor = 1.2 + (1.2 * ratio);
+          final Color stepColor = Color.lerp(
+            config.particleColor,
+            Colors.white,
+            ratio > 0.72 ? (ratio - 0.72) * 2.6 : 0.0,
+          )!;
+
           canvas.drawPath(
             pathMetric.extractPath(segStart, segEnd),
             Paint()
-              ..color = Color.lerp(config.particleColor, Colors.white, i == cometSteps - 1 ? 0.35 : 0.0)!
-                  .withValues(alpha: _cometStepAlphas[i])
+              ..color = stepColor.withValues(
+                alpha: (_cometStepAlphas[i] * 2.2).clamp(0.0, 0.96),
+              )
               ..style = PaintingStyle.stroke
               ..strokeWidth = widthFactor * strokeScale
               ..strokeCap = StrokeCap.round
               ..strokeJoin = StrokeJoin.round,
           );
-        }
-
-        if (headOffset > 0.0 && headOffset < totalLength) {
-          final double edgeZone = (totalLength * 0.14).clamp(2.5, 16.0);
-          double headFade = 1.0;
-          if (headOffset < edgeZone) {
-            headFade = (headOffset / edgeZone).clamp(0.0, 1.0);
-          } else if (headOffset > totalLength - edgeZone) {
-            headFade = ((totalLength - headOffset) / edgeZone).clamp(0.0, 1.0);
-          }
-
-          final Tangent? headTangent = pathMetric.getTangentForOffset(headOffset);
-          if (headTangent != null) {
-            final Offset headPos = headTangent.position;
-            if (!kIsWeb) {
-              canvas.drawCircle(
-                headPos,
-                5.0 * strokeScale,
-                Paint()
-                  ..color = config.particleColor.withValues(alpha: 0.85 * headFade)
-                  ..maskFilter = MaskFilter.blur(BlurStyle.normal, 4.5 * strokeScale),
-              );
-            } else {
-              for (final layer in _webHeadLayers) {
-                canvas.drawCircle(
-                  headPos,
-                  layer[0] * strokeScale,
-                  Paint()..color = config.particleColor.withValues(alpha: layer[1] * headFade),
-                );
-              }
-            }
-            canvas.drawCircle(
-              headPos,
-              2.0 * strokeScale,
-              Paint()..color = Colors.white.withValues(alpha: headFade),
-            );
-          }
         }
       }
     }
