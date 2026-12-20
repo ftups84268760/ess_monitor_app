@@ -2269,6 +2269,15 @@ class _HomeScreenState extends State<HomeScreen>
                                       curve: Curves.easeInOut,
                                       builder:
                                           (context, lighting, houseAsset) {
+                                        // 先組裝套用日夜外牆色調矩陣的房屋本體，避免夜間空 ShaderMask 導致 Impeller 跳過濾鏡
+                                        final Widget modulatedHouse =
+                                            ColorFiltered(
+                                          colorFilter: _buildCleanHouseMatrix(
+                                            lighting.wallModulate,
+                                          ),
+                                          child: houseAsset!,
+                                        );
+
                                         return Stack(
                                           clipBehavior: Clip.none,
                                           children: [
@@ -2306,51 +2315,69 @@ class _HomeScreenState extends State<HomeScreen>
                                               ),
                                             ),
 
-                                            // (B + C) 3D 房屋本體與日照光暈
+                                            // (A2) 黑曜石鏡面地板倒影層（位於房屋底層）
                                             Positioned.fill(
-                                              child: ShaderMask(
-                                                blendMode: BlendMode.srcATop,
-                                                shaderCallback: (bounds) {
-                                                  if (lighting.sunGlowAlpha <=
-                                                      0.005) {
-                                                    return const LinearGradient(
-                                                      colors: [
-                                                        Colors.transparent,
-                                                        Colors.transparent,
-                                                      ],
-                                                    ).createShader(bounds);
-                                                  }
-                                                  return RadialGradient(
-                                                    center: Alignment(
-                                                      lighting.sunAlignX,
-                                                      -0.75,
-                                                    ),
-                                                    radius: 1.05,
-                                                    colors: [
-                                                      lighting.sunGlowBaseColor
-                                                          .withValues(
-                                                        alpha: lighting
-                                                            .sunGlowAlpha,
-                                                      ),
-                                                      lighting.sunGlowBaseColor
-                                                          .withValues(
-                                                        alpha: 0.0,
-                                                      ),
-                                                    ],
-                                                    stops: const [0.0, 0.78],
-                                                  ).createShader(bounds);
-                                                },
-                                                child: ColorFiltered(
-                                                  colorFilter:
-                                                      _buildCleanHouseMatrix(
-                                                    lighting.wallModulate,
+                                              child: IgnorePointer(
+                                                child:
+                                                    _TeslaFloorReflectionLayer(
+                                                  houseChild: houseAsset,
+                                                  wallModulate:
+                                                      lighting.wallModulate,
+                                                  indoorAlpha:
+                                                      lighting.indoorAlpha,
+                                                  warmMatrix:
+                                                      _buildWarmInteriorMatrix(
+                                                    lighting.indoorAlpha,
                                                   ),
-                                                  child: houseAsset,
+                                                  isDarkEnv: isDarkEnv,
+                                                  hasActiveFlow:
+                                                      _effectiveDcAcDir != 0 ||
+                                                      _effectiveBatteryDir !=
+                                                          0 ||
+                                                      _effectiveLoadPower > 0,
                                                 ),
                                               ),
                                             ),
 
-                                            // (D) 室內霧化亮燈層（共用已限制 cacheWidth 的 houseAsset）
+                                            // (B + C) 3D 房屋本體與日照光暈（夜間無日照時直接渲染 modulatedHouse，確保深色夜間遮罩穩定生效）
+                                            Positioned.fill(
+                                              child: lighting.sunGlowAlpha <=
+                                                      0.005
+                                                  ? modulatedHouse
+                                                  : ShaderMask(
+                                                      blendMode:
+                                                          BlendMode.srcATop,
+                                                      shaderCallback: (bounds) {
+                                                        return RadialGradient(
+                                                          center: Alignment(
+                                                            lighting.sunAlignX,
+                                                            -0.75,
+                                                          ),
+                                                          radius: 1.05,
+                                                          colors: [
+                                                            lighting
+                                                                .sunGlowBaseColor
+                                                                .withValues(
+                                                              alpha: lighting
+                                                                  .sunGlowAlpha,
+                                                            ),
+                                                            lighting
+                                                                .sunGlowBaseColor
+                                                                .withValues(
+                                                              alpha: 0.0,
+                                                            ),
+                                                          ],
+                                                          stops: const [
+                                                            0.0,
+                                                            0.78,
+                                                          ],
+                                                        ).createShader(bounds);
+                                                      },
+                                                      child: modulatedHouse,
+                                                    ),
+                                            ),
+
+                                            // (D) 夜間室內霧化暖光亮燈層
                                             if (lighting.indoorAlpha > 0.005)
                                               Positioned.fill(
                                                 child: IgnorePointer(
@@ -2361,12 +2388,12 @@ class _HomeScreenState extends State<HomeScreen>
                                                         _buildWarmInteriorMatrix(
                                                       lighting.indoorAlpha,
                                                     ),
-                                                    houseChild: houseAsset!,
+                                                    houseChild: houseAsset,
                                                   ),
                                                 ),
                                               ),
 
-                                            // 👇 (D2) 替換為這段：外牆儲能設備維持白天高亮度層（邊界柔和羽化模糊）
+                                            // (D2) 夜間外牆儲能設備維持清晰高辨識度層
                                             if (lighting.indoorAlpha > 0.005)
                                               Positioned.fill(
                                                 child: IgnorePointer(
@@ -2379,13 +2406,12 @@ class _HomeScreenState extends State<HomeScreen>
                                                         _buildCleanHouseMatrix(
                                                       Colors.white,
                                                     ),
-                                                    houseChild: houseAsset!,
+                                                    houseChild: houseAsset,
                                                   ),
                                                 ),
                                               ),
-                                            // 👆 (D2) 到這裡結束
 
-                                            // (E) 能流發光管線（獨立 RepaintBoundary + animation 直驅，不觸發底層 3D 建築重繪）
+                                            // (E) 能流發光管線
                                             Positioned.fill(
                                               child: RepaintBoundary(
                                                 child: CustomPaint(
@@ -4144,4 +4170,602 @@ class _EssEquipmentSoftClipper extends CustomClipper<Path> {
   @override
   bool shouldReclip(covariant _EssEquipmentSoftClipper oldClipper) =>
       oldClipper.expandPx != expandPx;
+}
+// ==========================================
+// 🪞 黑曜石鏡面地板建築倒影層（日夜連續平滑過渡版：白天極淡 -> 傍晚漸顯 -> 深夜深邃鮮明）
+// ==========================================
+class _TeslaFloorReflectionLayer extends StatelessWidget {
+  final Widget houseChild;
+  final Color wallModulate;
+  final double indoorAlpha;
+  final ColorFilter warmMatrix;
+  final bool isDarkEnv;
+  final bool hasActiveFlow;
+
+  const _TeslaFloorReflectionLayer({
+    required this.houseChild,
+    required this.wallModulate,
+    required this.indoorAlpha,
+    required this.warmMatrix,
+    required this.isDarkEnv,
+    required this.hasActiveFlow,
+  });
+
+  // 💡 微調旋鈕：隨天色「白天極淡 -> 黃昏漸顯 -> 深夜最明顯」的連續區間端點
+  static const double _kBuildingReflectDayMin = 0.05; // 正午晴天最淡建築倒影
+  static const double _kBuildingReflectNightMax = 0.78; // 深夜最明顯建築與暖窗倒影
+  static const double _kPlinthRimReflectDayMin = 0.09; // 正午晴天最淡水泥基座倒影
+  static const double _kPlinthRimReflectNightMax = 0.34; // 深夜水泥基座倒影（維持淡雅內斂）
+
+  static const double _kVerticalSquash = 0.78;
+  static const double _kPlinthRimStretch = 2.25;
+  static const double _kPlinthRimFadeDist = 135.0;
+  static const double _kPlinthRimThickness = 50.0; // 僅取水泥基座純垂直側面，不碰上方台階
+
+  static const double _kDesignW = 2648.0;
+  static const double _kDesignH = 1353.0;
+  static const double _kExtendFactor = 1.44;
+
+  // 外圈：水泥基座最下緣 V 字接地線
+  static const double _kLeftX = 112.0;
+  static const double _kLeftY = 987.0;
+  static const double _kApexX = 1190.0;
+  static const double _kApexY = 1344.0;
+  static const double _kRightX = 2525.0;
+  static const double _kRightY = 936.0;
+
+  // 內圈：房屋垂直外牆與水泥露台的交界牆腳線
+  static const double _kWallLeftX = 505.0;
+  static const double _kWallLeftY = 922.0;
+  static const double _kWallApexX = 1187.0;
+  static const double _kWallApexY = 1152.0;
+  static const double _kWallRightX = 2045.0;
+  static const double _kWallRightY = 875.0;
+
+  Widget _buildCleanBuildingHalf({
+    required double width,
+    required double height,
+    required double extendedHeight,
+    required bool isLeftHalf,
+    required Widget wallOnlySource,
+  }) {
+    final double sx = width / _kDesignW;
+    final double sy = height / _kDesignH;
+
+    const double rimDrop = 50.0;
+    final double x1 = (isLeftHalf ? _kWallLeftX : _kWallApexX) * sx;
+    final double y1 = ((isLeftHalf ? _kWallLeftY : _kWallApexY) + rimDrop) * sy;
+    final double x2 = (isLeftHalf ? _kWallApexX : _kWallRightX) * sx;
+    final double y2 = ((isLeftHalf ? _kWallApexY : _kWallRightY) + rimDrop) * sy;
+
+    final double m = (y2 - y1) / (x2 - x1);
+    final double c = y1 - m * x1;
+    const double k = _kVerticalSquash;
+
+    final Matrix4 skewMirrorMatrix = Matrix4.identity()
+      ..setEntry(1, 0, (1.0 + k) * m)
+      ..setEntry(1, 1, -k)
+      ..setTranslationRaw(0.0, (1.0 + k) * c, 0.0);
+
+    final double px1 = (isLeftHalf ? _kLeftX : _kApexX) * sx;
+    final double py1 = (isLeftHalf ? _kLeftY : _kApexY) * sy;
+    final double px2 = (isLeftHalf ? _kApexX : _kRightX) * sx;
+    final double py2 = (isLeftHalf ? _kApexY : _kRightY) * sy;
+
+    final double fadeSpan = 225.0 * sy;
+    final double dx = px2 - px1;
+    final double dy = py2 - py1;
+    final double len = Offset(dx, dy).distance.clamp(1.0, 99999.0);
+    double nx = -dy / len;
+    double ny = dx / len;
+    if (ny < 0) {
+      nx = -nx;
+      ny = -ny;
+    }
+    final Offset mid = Offset((px1 + px2) * 0.5, (py1 + py2) * 0.5);
+    final Offset end = mid + Offset(nx * fadeSpan, ny * fadeSpan);
+
+    return ClipRect(
+      clipper: _HalfHorizontalSplitClipper(
+        splitX: _kWallApexX * sx,
+        isLeftHalf: isLeftHalf,
+      ),
+      child: ShaderMask(
+        blendMode: BlendMode.dstIn,
+        shaderCallback: (_) {
+          return LinearGradient(
+            begin: Alignment(
+              (mid.dx / width) * 2.0 - 1.0,
+              (mid.dy / extendedHeight) * 2.0 - 1.0,
+            ),
+            end: Alignment(
+              (end.dx / width) * 2.0 - 1.0,
+              (end.dy / extendedHeight) * 2.0 - 1.0,
+            ),
+            colors: const [
+              Color(0xF2FFFFFF),
+              Color(0xA6FFFFFF),
+              Color(0x42FFFFFF),
+              Colors.transparent,
+            ],
+            stops: const [0.0, 0.36, 0.72, 1.0],
+          ).createShader(Rect.fromLTWH(0, 0, width, extendedHeight));
+        },
+        child: Align(
+          alignment: Alignment.topLeft,
+          child: SizedBox(
+            width: width,
+            height: height,
+            child: Transform(
+              transform: skewMirrorMatrix,
+              child: wallOnlySource,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  // 修長清透版水泥基座側面立面倒影（從最左電線桿水泥角到最右小樹水泥角一氣呵成）
+  Widget _buildExtendedPlinthRimHalf({
+    required double width,
+    required double height,
+    required double extendedHeight,
+    required bool isLeftHalf,
+    required Widget rimOnlySource,
+  }) {
+    final double sx = width / _kDesignW;
+    final double sy = height / _kDesignH;
+
+    final double x1 = (isLeftHalf ? _kLeftX : _kApexX) * sx;
+    final double y1 = (isLeftHalf ? _kLeftY : _kApexY) * sy;
+    final double x2 = (isLeftHalf ? _kApexX : _kRightX) * sx;
+    final double y2 = (isLeftHalf ? _kApexY : _kRightY) * sy;
+
+    final double m = (y2 - y1) / (x2 - x1);
+    final double c = y1 - m * x1;
+    const double k = _kPlinthRimStretch;
+
+    final Matrix4 rimMirrorMatrix = Matrix4.identity()
+      ..setEntry(1, 0, (1.0 + k) * m)
+      ..setEntry(1, 1, -k)
+      ..setTranslationRaw(0.0, (1.0 + k) * c, 0.0);
+
+    final double fadeSpan = _kPlinthRimFadeDist * sy;
+    final double dx = x2 - x1;
+    final double dy = y2 - y1;
+    final double len = Offset(dx, dy).distance.clamp(1.0, 99999.0);
+    double nx = -dy / len;
+    double ny = dx / len;
+    if (ny < 0) {
+      nx = -nx;
+      ny = -ny;
+    }
+    final Offset mid = Offset((x1 + x2) * 0.5, (y1 + y2) * 0.5);
+    final Offset end = mid + Offset(nx * fadeSpan, ny * fadeSpan);
+
+    return ClipRect(
+      clipper: _HalfHorizontalSplitClipper(
+        splitX: _kApexX * sx,
+        isLeftHalf: isLeftHalf,
+      ),
+      child: ShaderMask(
+        blendMode: BlendMode.dstIn,
+        shaderCallback: (_) {
+          return LinearGradient(
+            begin: Alignment(
+              (mid.dx / width) * 2.0 - 1.0,
+              (mid.dy / extendedHeight) * 2.0 - 1.0,
+            ),
+            end: Alignment(
+              (end.dx / width) * 2.0 - 1.0,
+              (end.dy / extendedHeight) * 2.0 - 1.0,
+            ),
+            colors: const [
+              Color(0xE6FFFFFF),
+              Color(0x78FFFFFF),
+              Color(0x24FFFFFF),
+              Colors.transparent,
+            ],
+            stops: const [0.0, 0.36, 0.72, 1.0],
+          ).createShader(Rect.fromLTWH(0, 0, width, extendedHeight));
+        },
+        child: Align(
+          alignment: Alignment.topLeft,
+          child: SizedBox(
+            width: width,
+            height: height,
+            child: Transform(
+              transform: rimMirrorMatrix,
+              child: rimOnlySource,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    // 🎯 自動計算連續「天色入夜進度 nightProgress (0.0 白天正午 -> 1.0 深夜)」
+    // 1. 從 wallModulate RGB 亮度反推外牆變暗程度（白天純白=0.0，夜間深藍灰≈0.56 -> 正規化至 0.0~1.0）
+    final double wallLuma =
+        0.299 * wallModulate.r + 0.587 * wallModulate.g + 0.114 * wallModulate.b;
+    final double wallDarkness = ((1.0 - wallLuma) / 0.56).clamp(0.0, 1.0);
+
+    // 2. 結合「室內亮燈進度 (65% 權重)」與「外牆暗度 (35% 權重)」並套用平滑 S 曲線 (Smoothstep)
+    final double rawProgress =
+        (indoorAlpha.clamp(0.0, 1.0) * 0.65 + wallDarkness * 0.35)
+            .clamp(0.0, 1.0);
+    final double nightProgress =
+        rawProgress * rawProgress * (3.0 - 2.0 * rawProgress);
+
+    final double buildingAlpha = lerpDouble(
+          _kBuildingReflectDayMin,
+          _kBuildingReflectNightMax,
+          nightProgress,
+        ) ??
+        _kBuildingReflectDayMin;
+
+    final double rimAlpha = lerpDouble(
+          _kPlinthRimReflectDayMin,
+          _kPlinthRimReflectNightMax,
+          nightProgress,
+        ) ??
+        _kPlinthRimReflectDayMin;
+
+    final Color mirrorWallTint = Color.lerp(
+          wallModulate,
+          const Color(0xFF334155),
+          0.12 + 0.20 * nightProgress,
+        ) ??
+        wallModulate;
+
+    final Widget verticalBuildingOnly = ClipPath(
+      clipper: const _VerticalBuildingOnlyClipper(),
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          ColorFiltered(
+            colorFilter: ColorFilter.mode(mirrorWallTint, BlendMode.modulate),
+            child: houseChild,
+          ),
+          if (indoorAlpha > 0.02)
+            Opacity(
+              opacity: (indoorAlpha * 0.95).clamp(0.0, 1.0),
+              child: ClipPath(
+                clipper: const _WindowSoftClipper(inset: 0.0),
+                child: ColorFiltered(
+                  colorFilter: warmMatrix,
+                  child: houseChild,
+                ),
+              ),
+            ),
+          if (indoorAlpha > 0.02)
+            Opacity(
+              opacity: (indoorAlpha * 0.48).clamp(0.0, 0.48),
+              child: ClipPath(
+                clipper: const _EssEquipmentSoftClipper(expandPx: 0.0),
+                child: houseChild,
+              ),
+            ),
+        ],
+      ),
+    );
+
+    final Widget plinthSideRimOnly = ClipPath(
+      clipper: const _PlinthVerticalSideOnlyClipper(
+        rimThickness: _kPlinthRimThickness,
+      ),
+      child: ColorFiltered(
+        colorFilter: ColorFilter.mode(mirrorWallTint, BlendMode.modulate),
+        child: houseChild,
+      ),
+    );
+
+    return RepaintBoundary(
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final double w = constraints.maxWidth;
+          final double h = constraints.maxHeight;
+          if (w <= 0 || h <= 0) return const SizedBox.shrink();
+
+          final double extendedH = h * _kExtendFactor;
+
+          return Stack(
+            clipBehavior: Clip.none,
+            children: [
+              Positioned(
+                left: 0,
+                right: 0,
+                top: 0,
+                height: extendedH,
+                child: ClipPath(
+                  clipper: _BelowPlinthVBoundaryClipper(baseHeight: h),
+                  child: ShaderMask(
+                    blendMode: BlendMode.dstIn,
+                    shaderCallback: (bounds) {
+                      return const LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: [
+                          Colors.white,
+                          Colors.white,
+                          Color(0x55FFFFFF),
+                          Colors.transparent,
+                        ],
+                        stops: [0.0, 0.76, 0.90, 0.98],
+                      ).createShader(bounds);
+                    },
+                    child: Stack(
+                      clipBehavior: Clip.none,
+                      children: [
+                        // (1) 建築垂直外牆與一樓暖窗倒影（隨入夜漸顯）
+                        Positioned.fill(
+                          child: Opacity(
+                            opacity: buildingAlpha,
+                            child: ImageFiltered(
+                              imageFilter: ImageFilter.blur(
+                                sigmaX: 1.6,
+                                sigmaY: 4.0,
+                                tileMode: TileMode.decal,
+                              ),
+                              child: Stack(
+                                clipBehavior: Clip.none,
+                                children: [
+                                  Positioned.fill(
+                                    child: _buildCleanBuildingHalf(
+                                      width: w,
+                                      height: h,
+                                      extendedHeight: extendedH,
+                                      isLeftHalf: true,
+                                      wallOnlySource: verticalBuildingOnly,
+                                    ),
+                                  ),
+                                  Positioned.fill(
+                                    child: _buildCleanBuildingHalf(
+                                      width: w,
+                                      height: h,
+                                      extendedHeight: extendedH,
+                                      isLeftHalf: false,
+                                      wallOnlySource: verticalBuildingOnly,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+
+                        // (2) 整圈水泥基座側面立面倒影（維持淡雅延伸並隨入夜浮現）
+                        Positioned.fill(
+                          child: Opacity(
+                            opacity: rimAlpha,
+                            child: ImageFiltered(
+                              imageFilter: ImageFilter.blur(
+                                sigmaX: 1.1,
+                                sigmaY: 4.2,
+                                tileMode: TileMode.decal,
+                              ),
+                              child: Stack(
+                                clipBehavior: Clip.none,
+                                children: [
+                                  Positioned.fill(
+                                    child: _buildExtendedPlinthRimHalf(
+                                      width: w,
+                                      height: h,
+                                      extendedHeight: extendedH,
+                                      isLeftHalf: true,
+                                      rimOnlySource: plinthSideRimOnly,
+                                    ),
+                                  ),
+                                  Positioned.fill(
+                                    child: _buildExtendedPlinthRimHalf(
+                                      width: w,
+                                      height: h,
+                                      extendedHeight: extendedH,
+                                      isLeftHalf: false,
+                                      rimOnlySource: plinthSideRimOnly,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+
+              // 3. 隨日夜平滑深淺過渡的黑曜石板材接地陰影邊
+              Positioned(
+                left: 0,
+                right: 0,
+                top: 0,
+                height: extendedH,
+                child: CustomPaint(
+                  painter: _ObsidianContactShadowPainter(
+                    baseWidth: w,
+                    baseHeight: h,
+                    nightProgress: nightProgress,
+                  ),
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+}
+
+class _BelowPlinthVBoundaryClipper extends CustomClipper<Path> {
+  final double baseHeight;
+  const _BelowPlinthVBoundaryClipper({required this.baseHeight});
+
+  @override
+  Path getClip(Size size) {
+    final double sx = size.width / 2648.0;
+    final double sy = baseHeight / 1353.0;
+
+    return Path()
+      ..moveTo(0, 987 * sy)
+      ..lineTo(112 * sx, 987 * sy)
+      ..lineTo(1190 * sx, 1344 * sy)
+      ..lineTo(2525 * sx, 936 * sy)
+      ..lineTo(size.width, 936 * sy)
+      ..lineTo(size.width, size.height)
+      ..lineTo(0, size.height)
+      ..close();
+  }
+
+  @override
+  bool shouldReclip(covariant _BelowPlinthVBoundaryClipper oldClipper) =>
+      oldClipper.baseHeight != baseHeight;
+}
+
+class _VerticalBuildingOnlyClipper extends CustomClipper<Path> {
+  const _VerticalBuildingOnlyClipper();
+
+  @override
+  Path getClip(Size size) {
+    final double sx = size.width / 2648.0;
+    final double sy = size.height / 1353.0;
+
+    final Path buildingAbovePatio = Path()
+      ..moveTo(500 * sx, 0)
+      ..lineTo(2050 * sx, 0)
+      ..lineTo(2050 * sx, 875 * sy)
+      ..lineTo(1187 * sx, 1152 * sy)
+      ..lineTo(500 * sx, 920 * sy)
+      ..close();
+
+    final Path essBody =
+        const _EssEquipmentSoftClipper(expandPx: 1.0).getClip(size);
+    return Path.combine(PathOperation.union, buildingAbovePatio, essBody);
+  }
+
+  @override
+  bool shouldReclip(covariant _VerticalBuildingOnlyClipper oldClipper) => false;
+}
+
+class _PlinthVerticalSideOnlyClipper extends CustomClipper<Path> {
+  final double rimThickness;
+  const _PlinthVerticalSideOnlyClipper({required this.rimThickness});
+
+  @override
+  Path getClip(Size size) {
+    final double sx = size.width / 2648.0;
+    final double sy = size.height / 1353.0;
+    final double t = rimThickness;
+
+    return Path()
+      ..moveTo(112 * sx, (987 - t) * sy)
+      ..lineTo(1190 * sx, (1344 - t) * sy)
+      ..lineTo(2525 * sx, (936 - t) * sy)
+      ..lineTo(2525 * sx, 938 * sy)
+      ..lineTo(1190 * sx, 1346 * sy)
+      ..lineTo(112 * sx, 989 * sy)
+      ..close();
+  }
+
+  @override
+  bool shouldReclip(covariant _PlinthVerticalSideOnlyClipper oldClipper) =>
+      oldClipper.rimThickness != rimThickness;
+}
+
+class _HalfHorizontalSplitClipper extends CustomClipper<Rect> {
+  final double splitX;
+  final bool isLeftHalf;
+
+  const _HalfHorizontalSplitClipper({
+    required this.splitX,
+    required this.isLeftHalf,
+  });
+
+  @override
+  Rect getClip(Size size) => isLeftHalf
+      ? Rect.fromLTRB(0, 0, splitX, size.height)
+      : Rect.fromLTRB(splitX, 0, size.width, size.height);
+
+  @override
+  bool shouldReclip(covariant _HalfHorizontalSplitClipper oldClipper) =>
+      oldClipper.splitX != splitX || oldClipper.isLeftHalf != isLeftHalf;
+}
+
+class _ObsidianContactShadowPainter extends CustomPainter {
+  final double baseWidth;
+  final double baseHeight;
+  final double nightProgress;
+
+  const _ObsidianContactShadowPainter({
+    required this.baseWidth,
+    required this.baseHeight,
+    required this.nightProgress,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final double sx = baseWidth / 2648.0;
+    final double sy = baseHeight / 1353.0;
+    final double fullH = baseHeight * 1.44;
+
+    final Path belowPlinthClip = Path()
+      ..moveTo(0, 987 * sy)
+      ..lineTo(112 * sx, 987 * sy)
+      ..lineTo(1190 * sx, 1344 * sy)
+      ..lineTo(2525 * sx, 936 * sy)
+      ..lineTo(baseWidth, 936 * sy)
+      ..lineTo(baseWidth, fullH)
+      ..lineTo(0, fullH)
+      ..close();
+
+    canvas.save();
+    canvas.clipPath(belowPlinthClip);
+
+    final double midAlpha = lerpDouble(0.24, 0.70, nightProgress) ?? 0.24;
+    final double coreAlpha = lerpDouble(0.38, 0.92, nightProgress) ?? 0.38;
+
+    // 1. 緊湊柔和的接地暗暈（隨天色入夜漸深）
+    final Path midSeamPath = Path()
+      ..moveTo(112 * sx, 988.5 * sy)
+      ..lineTo(1190 * sx, 1345.5 * sy)
+      ..lineTo(2525 * sx, 937.5 * sy);
+    canvas.drawPath(
+      midSeamPath,
+      Paint()
+        ..color = Colors.black.withValues(alpha: midAlpha)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 8.5 * sy
+        ..strokeCap = StrokeCap.round
+        ..strokeJoin = StrokeJoin.round
+        ..maskFilter = MaskFilter.blur(BlurStyle.normal, 3.0 * sy),
+    );
+
+    // 2. 貼邊銳利黑曜石接觸縫隙
+    final Path coreCreasePath = Path()
+      ..moveTo(112 * sx, 987.5 * sy)
+      ..lineTo(1190 * sx, 1344.5 * sy)
+      ..lineTo(2525 * sx, 936.5 * sy);
+    canvas.drawPath(
+      coreCreasePath,
+      Paint()
+        ..color = Colors.black.withValues(alpha: coreAlpha)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2.4 * sy
+        ..strokeCap = StrokeCap.round
+        ..strokeJoin = StrokeJoin.round
+        ..maskFilter = MaskFilter.blur(BlurStyle.normal, 0.6 * sy),
+    );
+
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(covariant _ObsidianContactShadowPainter oldDelegate) =>
+      oldDelegate.baseWidth != baseWidth ||
+      oldDelegate.baseHeight != baseHeight ||
+      oldDelegate.nightProgress != nightProgress;
 }
