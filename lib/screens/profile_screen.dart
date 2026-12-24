@@ -927,24 +927,77 @@ class _AccountDeletionScreenState extends State<AccountDeletionScreen> {
     );
 
     if (confirm != true || _isDeleting) return;
+    if (!mounted) return;
+
+    // 先取得頂層 MaterialApp 共用的 ScaffoldMessenger，以便在切換回登入頁後穩定顯示通知
+    final ScaffoldMessengerState? rootMessenger =
+        ScaffoldMessenger.maybeOf(context);
 
     setState(() => _isDeleting = true);
     try {
       final user = _supabase.auth.currentUser;
-      if (user != null) {
-        await _supabase.storage.from('avatars').remove(['${user.id}.jpg']);
+      if (user == null) {
+        throw Exception('找不到目前登入的帳號狀態，請重新登入後再試。');
       }
 
-      await logUserAction('註銷帳號', details: '使用者已主動註銷並永久刪除該帳號');
+      // 1. 嘗試移除個人頭像檔（無頭像或權限略過時不中斷主流程）
+      try {
+        await _supabase.storage.from('avatars').remove(['${user.id}.jpg']);
+      } catch (storageErr) {
+        debugPrint('⚠️ [AccountDeletion] 略過頭像清理: $storageErr');
+      }
+
+      // 2. 寫入稽核紀錄（後端 RPC 隨後會自動將該筆紀錄的 user_id 轉為 NULL 保留軌跡）
+      try {
+        await logUserAction(
+          '註銷帳號',
+          details: '使用者 (${user.email ?? user.id}) 主動註銷並永久刪除帳號',
+        );
+      } catch (logErr) {
+        debugPrint('⚠️ [AccountDeletion] 略過稽核日誌寫入: $logErr');
+      }
+
+      // 3. 呼叫後端 RPC 徹底刪除關聯資料與 auth.users
       await _supabase.rpc('delete_user_own_account');
+
+      // 4. 先退回根路由，並統一交由外層 widget.onLogout() 設定主動登出旗標與清除本地 Session
+      //    （不再提前呼叫 _supabase.auth.signOut，避免觸發「憑證過期」誤判）
+      if (mounted) {
+        Navigator.of(context).popUntil((route) => route.isFirst);
+      }
       await widget.onLogout();
 
-      if (!mounted) return;
-      _showProfileSnackBar(context, '您的帳號已成功銷毀註銷，感謝您的使用。');
-    } catch (e) {
+      // 5. 待登入頁掛載完成後，於頂層顯示 2.8 秒的完成註銷提示
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        rootMessenger
+          ?..clearSnackBars()
+          ..showSnackBar(
+            SnackBar(
+              content: const Text(
+                '您的帳號已完成註銷，感謝您的使用。',
+                style: TextStyle(
+                  color: Colors.white,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              backgroundColor: _kPrimaryBtnTeal,
+              behavior: SnackBarBehavior.floating,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(10),
+              ),
+              duration: const Duration(milliseconds: 2800),
+            ),
+          );
+      });
+    } catch (e, stack) {
+      debugPrint('❌ [AccountDeletion RPC Failed]: $e\n$stack');
       if (!mounted) return;
       setState(() => _isDeleting = false);
-      _showProfileSnackBar(context, '註銷執行失敗: ${_getFriendlyErrorMsg(e)}', bgColor: Colors.redAccent);
+      _showProfileSnackBar(
+        context,
+        '註銷執行失敗: ${_getFriendlyErrorMsg(e)}',
+        bgColor: Colors.redAccent,
+      );
     }
   }
 
