@@ -164,8 +164,10 @@ class _RootScreenState extends State<RootScreen> {
   // 🛡️ 統一收合所有頂層 Dialog / DatePicker / BottomSheet 並退回登入頁
   Future<void> _forceClearDialogsAndReturnToLogin({
     bool callSignOut = false,
+    bool localSignOutOnly = false,
     bool deleteFcmToken = false,
     String? noticeMessage,
+    Color noticeColor = Colors.orange,
   }) async {
     if (_isHandlingSignOut) return;
     _isHandlingSignOut = true;
@@ -188,6 +190,11 @@ class _RootScreenState extends State<RootScreen> {
       if (deleteFcmToken && !kIsWeb) {
         try {
           await FirebaseMessaging.instance
+              .unsubscribeFromTopic('system_broadcast')
+              .timeout(const Duration(seconds: 2));
+        } catch (_) {}
+        try {
+          await FirebaseMessaging.instance
               .deleteToken()
               .timeout(const Duration(seconds: 2));
         } catch (_) {}
@@ -196,7 +203,11 @@ class _RootScreenState extends State<RootScreen> {
       if (callSignOut) {
         try {
           await Supabase.instance.client.auth
-              .signOut()
+              .signOut(
+                scope: localSignOutOnly
+                    ? SignOutScope.local
+                    : SignOutScope.global,
+              )
               .timeout(const Duration(seconds: 3));
         } catch (_) {}
       }
@@ -207,15 +218,29 @@ class _RootScreenState extends State<RootScreen> {
         _isLoggedIn = false;
       });
 
-      if (noticeMessage != null && context.mounted) {
-        ScaffoldMessenger.of(context)
-          ..clearSnackBars()
-          ..showSnackBar(
-            SnackBar(
-              content: Text(noticeMessage),
-              backgroundColor: Colors.orange,
-            ),
-          );
+      if (noticeMessage != null && noticeMessage.isNotEmpty) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          ScaffoldMessenger.maybeOf(context)
+            ?..clearSnackBars()
+            ..showSnackBar(
+              SnackBar(
+                content: Text(
+                  noticeMessage,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                backgroundColor: noticeColor,
+                behavior: SnackBarBehavior.floating,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                duration: const Duration(seconds: 4),
+              ),
+            );
+        });
       }
     } finally {
       _isHandlingSignOut = false;
@@ -311,6 +336,49 @@ class _RootScreenState extends State<RootScreen> {
       final session = Supabase.instance.client.auth.currentSession;
 
       if (autoLogin && session != null) {
+        // 🛡️ 冷啟動防呆：確認該 Session 對應的雲端帳號未被 root 刪除
+        bool accountStillActive = true;
+        try {
+          final dynamic activeRes = await Supabase.instance.client
+              .rpc('is_active_user')
+              .timeout(const Duration(seconds: 3));
+          if (activeRes == false) {
+            accountStillActive = false;
+          }
+        } on PostgrestException catch (pgErr) {
+          if (pgErr.code == '42501') accountStillActive = false;
+        } catch (_) {
+          // 網路暫時不通時保持放行，交由後續 Realtime 與前景同步處理
+        }
+
+        if (!accountStillActive) {
+          await prefs.setBool('auto_login', false);
+          if (!kIsWeb) {
+            try {
+              await FirebaseMessaging.instance
+                  .unsubscribeFromTopic('system_broadcast')
+                  .timeout(const Duration(seconds: 2));
+            } catch (_) {}
+            try {
+              await FirebaseMessaging.instance
+                  .deleteToken()
+                  .timeout(const Duration(seconds: 2));
+            } catch (_) {}
+          }
+          try {
+            await Supabase.instance.client.auth
+                .signOut(scope: SignOutScope.local);
+          } catch (_) {}
+
+          if (mounted) {
+            setState(() {
+              _isLoggedIn = false;
+              _showSplash = false;
+            });
+          }
+          return;
+        }
+
         GlobalState.isPushNotificationEnabled =
             prefs.getBool('push_notifications_enabled') ?? true;
         GlobalState.isBackupProtectionEnabled =
@@ -344,6 +412,11 @@ class _RootScreenState extends State<RootScreen> {
           if (!kIsWeb) {
             try {
               await FirebaseMessaging.instance
+                  .unsubscribeFromTopic('system_broadcast')
+                  .timeout(const Duration(seconds: 2));
+            } catch (_) {}
+            try {
+              await FirebaseMessaging.instance
                   .deleteToken()
                   .timeout(const Duration(seconds: 2));
             } catch (_) {}
@@ -356,6 +429,11 @@ class _RootScreenState extends State<RootScreen> {
                 .timeout(const Duration(seconds: 3));
           } catch (_) {}
           if (!kIsWeb) {
+            try {
+              await FirebaseMessaging.instance
+                  .unsubscribeFromTopic('system_broadcast')
+                  .timeout(const Duration(seconds: 2));
+            } catch (_) {}
             try {
               await FirebaseMessaging.instance
                   .deleteToken()
@@ -607,10 +685,16 @@ class _RootScreenState extends State<RootScreen> {
         child: kIsWeb
             ? const WebAdminScreen()
             : MainNavigationScreen(
-                onLogout: () async {
+                onLogout: ({String? forceNotice}) async {
+                  final bool isForceRemoved =
+                      forceNotice != null && forceNotice.isNotEmpty;
                   await _forceClearDialogsAndReturnToLogin(
                     callSignOut: true,
+                    localSignOutOnly: isForceRemoved,
                     deleteFcmToken: true,
+                    noticeMessage: forceNotice,
+                    noticeColor:
+                        isForceRemoved ? Colors.redAccent : Colors.orange,
                   );
                 },
               ),
