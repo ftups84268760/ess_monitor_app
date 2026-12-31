@@ -301,6 +301,20 @@ class _WebAdminScreenState extends State<WebAdminScreen> {
             }
           },
         )
+        .onPostgresChanges(
+          event: PostgresChangeEvent.delete,
+          schema: 'public',
+          table: 'profiles',
+          filter: PostgresChangeFilter(
+            type: PostgresChangeFilterType.eq,
+            column: 'id',
+            value: user.id,
+          ),
+          callback: (PostgresChangePayload payload) {
+            // 🎯 當 root 從後台刪除此帳號時，Realtime 立即收到 DELETE 事件並強制踢回登入頁
+            _handleForceTerminated();
+          },
+        )
         .subscribe();
   }
 
@@ -338,7 +352,14 @@ class _WebAdminScreenState extends State<WebAdminScreen> {
           .select('role, avatar_url, nickname')
           .eq('id', user.id)
           .maybeSingle();
-      if (data != null && mounted) {
+
+      // 🎯 若帳號已遭 root 刪除，查無 profile 資料列時立即強制登出
+      if (data == null) {
+        await _handleForceTerminated();
+        return;
+      }
+
+      if (mounted) {
         setState(() {
           _userRole = (data['role'] ?? '一般使用者').toString();
           _isAdmin = _userRole.contains('系統管理員') || _userRole == 'admin';
@@ -365,6 +386,50 @@ class _WebAdminScreenState extends State<WebAdminScreen> {
         (Route<dynamic> route) => false,
       );
     }
+  }
+
+  bool _isForceTerminating = false;
+
+  Future<void> _handleForceTerminated() async {
+    if (_isForceTerminating || !mounted) return;
+    _isForceTerminating = true;
+
+    GlobalDeviceState.clear();
+    final ScaffoldMessengerState? rootMessenger =
+        ScaffoldMessenger.maybeOf(context);
+
+    // 帳號已於雲端銷毀，僅清除本地殘留的 JWT Session，不呼叫遠端 API 亦不寫入登出日誌
+    try {
+      await Supabase.instance.client.auth.signOut(scope: SignOutScope.local);
+    } catch (_) {}
+
+    if (!mounted) return;
+    Navigator.of(context).pushAndRemoveUntil(
+      MaterialPageRoute(builder: (BuildContext context) => const RootScreen()),
+      (Route<dynamic> route) => false,
+    );
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      rootMessenger
+        ?..clearSnackBars()
+        ..showSnackBar(
+          SnackBar(
+            content: const Text(
+              '此帳號已被系統移除或不存在，系統已自動登出。',
+              style: TextStyle(
+                color: Colors.white,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            backgroundColor: Colors.redAccent,
+            behavior: SnackBarBehavior.floating,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(10),
+            ),
+            duration: const Duration(seconds: 4),
+          ),
+        );
+    });
   }
 
   @override
@@ -841,58 +906,146 @@ class _WebAdminScreenState extends State<WebAdminScreen> {
   }
 
   Widget _buildAdvancedFeaturesView() {
-    return _buildDarkFeaturePageLayout(
-      title: '進階功能',
-      cards: [
-        _buildSettingCard(
-          title: '使用者操作紀錄',
-          subtitle: '查詢與匯出全站使用者的操作稽核紀錄',
-          icon: Icons.manage_search_rounded,
-          color: const Color(0xFF818CF8),
-          onTap: () => _showAuditLogsDialog(),
-        ),
-        if (_isRoot)
-          _buildSettingCard(
-            title: '管理員權限',
-            subtitle: '指派、升降級或撤銷系統管理員身分',
-            icon: Icons.admin_panel_settings_rounded,
-            color: const Color(0xFF60A5FA),
-            badgeLabel: 'ROOT',
-            badgeColor: const Color(0xFFF87171),
-            onTap: () => _showAdminPromotionDialog(),
+    final List<Widget> generalAdminCards = [
+      _buildSettingCard(
+        title: '使用者操作紀錄',
+        subtitle: '查詢與匯出全站使用者的操作稽核紀錄',
+        icon: Icons.manage_search_rounded,
+        color: const Color(0xFF818CF8),
+        onTap: () => _showAuditLogsDialog(),
+      ),
+      _buildSettingCard(
+        title: '全域公告',
+        subtitle: '發送重要官方推播通知及管理歷史公告',
+        icon: Icons.campaign_rounded,
+        color: const Color(0xFFFBBF24),
+        onTap: () => _showGlobalPushDialog(),
+      ),
+      _buildSettingCard(
+        title: '遠端偵錯',
+        subtitle: '逆變器遠端指令發送與即時回傳檢視',
+        icon: Icons.terminal_rounded,
+        color: const Color(0xFF2DD4BF),
+        onTap: () => _showRemoteDiagnosticsDialog(),
+      ),
+      _buildSettingCard(
+        title: 'DTU連線狀態',
+        subtitle: '檢視所有 DTU 連線狀態與心跳訊號',
+        icon: Icons.hub_rounded,
+        color: const Color(0xFF38BDF8),
+        onTap: () => _showDtuConnectionStatusDialog(),
+      ),
+    ];
+
+    final List<Widget> rootOnlyCards = [
+      _buildSettingCard(
+        title: '管理員權限',
+        subtitle: '指派、升降級或撤銷系統管理員身分',
+        icon: Icons.admin_panel_settings_rounded,
+        color: const Color(0xFF60A5FA),
+        badgeLabel: 'ROOT',
+        badgeColor: const Color(0xFFF87171),
+        onTap: () => _showAdminPromotionDialog(),
+      ),
+      _buildSettingCard(
+        title: '設備所有權強制移轉',
+        subtitle: '強制轉移指定設備所有權並清除分享紀錄',
+        icon: Icons.gavel_rounded,
+        color: const Color(0xFFF87171),
+        badgeLabel: 'ROOT',
+        badgeColor: const Color(0xFFF87171),
+        onTap: () => _showForceTransferDialog(),
+      ),
+      _buildSettingCard(
+        title: '帳號刪除管理',
+        subtitle: '查詢全站使用者狀態並刪除無設備之指定帳號',
+        icon: Icons.person_remove_rounded,
+        color: const Color(0xFFF87171),
+        badgeLabel: 'ROOT',
+        badgeColor: const Color(0xFFF87171),
+        onTap: () => _showRootAccountDeletionDialog(),
+      ),
+    ];
+
+    return Scaffold(
+      backgroundColor: Colors.black,
+      appBar: AppBar(
+        automaticallyImplyLeading: false,
+        centerTitle: false,
+        title: const Text(
+          '進階功能',
+          style: TextStyle(
+            color: Colors.white,
+            fontSize: 16,
+            fontWeight: FontWeight.bold,
           ),
-        _buildSettingCard(
-          title: '全域公告',
-          subtitle: '發送重要官方推播通知及管理歷史公告',
-          icon: Icons.campaign_rounded,
-          color: const Color(0xFFFBBF24),
-          onTap: () => _showGlobalPushDialog(),
         ),
-        _buildSettingCard(
-          title: '遠端偵錯',
-          subtitle: '逆變器遠端指令發送與即時回傳檢視',
-          icon: Icons.terminal_rounded,
-          color: const Color(0xFF2DD4BF),
-          onTap: () => _showRemoteDiagnosticsDialog(),
-        ),
-        _buildSettingCard(
-          title: 'DTU連線狀態',
-          subtitle: '檢視所有 DTU 連線狀態與心跳訊號',
-          icon: Icons.hub_rounded,
-          color: const Color(0xFF38BDF8),
-          onTap: () => _showDtuConnectionStatusDialog(),
-        ),
-        if (_isRoot)
-          _buildSettingCard(
-            title: '設備所有權強制移轉',
-            subtitle: '強制轉移指定設備所有權並清除分享紀錄',
-            icon: Icons.gavel_rounded,
-            color: const Color(0xFFF87171),
-            badgeLabel: 'ROOT',
-            badgeColor: const Color(0xFFF87171),
-            onTap: () => _showForceTransferDialog(),
+        backgroundColor: const Color(0xFF0F141C).withValues(alpha: 0.92),
+        surfaceTintColor: Colors.transparent,
+        elevation: 0,
+      ),
+      body: SizedBox.expand(
+        child: DecoratedBox(
+          decoration: const BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: [
+                Color(0xFF0A0E14),
+                Color(0xFF030406),
+              ],
+            ),
           ),
-      ],
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Wrap(
+                  spacing: 16,
+                  runSpacing: 16,
+                  children: generalAdminCards,
+                ),
+                if (_isRoot) ...[
+                  const SizedBox(height: 28),
+                  Row(
+                    children: [
+                      const Icon(
+                        Icons.shield_rounded,
+                        size: 15,
+                        color: Color(0xFFF87171),
+                      ),
+                      const SizedBox(width: 6),
+                      const Text(
+                        'ROOT 最高權限專區',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.bold,
+                          color: Color(0xFFFCA5A5),
+                          letterSpacing: 0.5,
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Divider(
+                          height: 1,
+                          color: Colors.white.withValues(alpha: 0.08),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 14),
+                  Wrap(
+                    spacing: 16,
+                    runSpacing: 16,
+                    children: rootOnlyCards,
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
     );
   }
 
@@ -5103,6 +5256,869 @@ class _WebAdminScreenState extends State<WebAdminScreen> {
       barrierDismissible: false,
       barrierColor: Colors.black.withValues(alpha: 0.55),
       builder: (BuildContext context) => const DtuConnectionStatusDialog(),
+    );
+  }
+  // ─────────────────────────────────────────────────────────
+  // 6.5 帳號刪除管理 - ROOT 專屬（極簡深色毛玻璃對齊版）
+  // ─────────────────────────────────────────────────────────
+  void _showRootAccountDeletionDialog() {
+    if (!_isRoot) {
+      ScaffoldMessenger.of(context)
+        ..clearSnackBars()
+        ..showSnackBar(
+          const SnackBar(
+            content: Text('權限不足：此功能僅限系統管理員(root)使用'),
+            backgroundColor: Colors.redAccent,
+          ),
+        );
+      return;
+    }
+
+    final TextEditingController searchController = TextEditingController();
+    final String currentLoginUid =
+        Supabase.instance.client.auth.currentUser?.id ?? '';
+    final String currentLoginEmail =
+        (Supabase.instance.client.auth.currentUser?.email ?? '')
+            .trim()
+            .toLowerCase();
+
+    bool isLoading = true;
+    String? deletingUid;
+    String statusFilter = 'all'; // 'all' | 'deletable' | 'has_devices'
+    List<_DiagDeviceMap> userList = [];
+    bool isInitialized = false;
+
+    const Color accentRed = Color(0xFFF87171);
+    const Color accentTeal = Color(0xFF2DD4BF);
+    const Color accentAmber = Color(0xFFFBBF24);
+
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      barrierColor: Colors.black.withValues(alpha: 0.55),
+      builder: (BuildContext dialogContext) => StatefulBuilder(
+        builder: (BuildContext context, StateSetter setDialogState) {
+          Future<void> loadUsers() async {
+            setDialogState(() => isLoading = true);
+            try {
+              final dynamic res = await Supabase.instance.client
+                  .rpc('get_all_users_for_root');
+              if (dialogContext.mounted && res is List) {
+                setDialogState(() {
+                  userList = res
+                      .map((dynamic e) => _DiagDeviceMap.from(e as Map))
+                      .toList();
+                  isLoading = false;
+                });
+              }
+            } catch (e) {
+              debugPrint('讀取全站帳號清單失敗: $e');
+              if (dialogContext.mounted) {
+                setDialogState(() => isLoading = false);
+              }
+              if (context.mounted) {
+                ScaffoldMessenger.of(context)
+                  ..clearSnackBars()
+                  ..showSnackBar(
+                    SnackBar(
+                      content: Text('讀取帳號清單失敗: $e'),
+                      backgroundColor: Colors.redAccent,
+                    ),
+                  );
+              }
+            }
+          }
+
+          if (!isInitialized) {
+            isInitialized = true;
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              loadUsers();
+            });
+          }
+
+          Future<void> executeDeleteUser(_DiagDeviceMap targetUser) async {
+            final String uid = (targetUser['id'] ?? '').toString();
+            final String email = (targetUser['email'] ?? '').toString();
+            final String nickname =
+                (targetUser['nickname'] ?? '').toString().trim();
+
+            if (uid.isEmpty) return;
+
+            final String displayTarget =
+                nickname.isNotEmpty ? '$email ($nickname)' : email;
+
+            final bool? confirm = await _showFrostedConfirmDialog(
+              context: context,
+              icon: Icons.person_remove_rounded,
+              accentColor: Colors.redAccent,
+              title: '刪除帳號確認',
+              content:
+                  '確定要永久刪除「$displayTarget」嗎？\n此操作將清除該帳號與關聯個人資料，且無法復原。',
+              confirmLabel: '確定刪除',
+            );
+            if (confirm != true || !dialogContext.mounted) return;
+
+            setDialogState(() => deletingUid = uid);
+            try {
+              try {
+                await Supabase.instance.client.storage
+                    .from('avatars')
+                    .remove(['$uid.jpg']);
+              } catch (storageErr) {
+                debugPrint('⚠️ [RootDelete] 略過頭像檔移除: $storageErr');
+              }
+
+              final dynamic res = await Supabase.instance.client.rpc(
+                'root_delete_user_account',
+                params: {'p_target_uid': uid},
+              );
+
+              if (!dialogContext.mounted || !context.mounted) return;
+
+              if (res is Map && res['success'] == true) {
+                await logUserAction(
+                  '刪除使用者帳號',
+                  details:
+                      '系統管理員(root)已永久刪除帳號 $email (暱稱: ${nickname.isEmpty ? "--" : nickname})',
+                );
+                await loadUsers();
+
+                if (!context.mounted) return;
+                ScaffoldMessenger.of(context)
+                  ..clearSnackBars()
+                  ..showSnackBar(
+                    SnackBar(
+                      content: Text(
+                        (res['message'] ?? '✅ 帳號已永久刪除').toString(),
+                      ),
+                      backgroundColor: Colors.teal,
+                    ),
+                  );
+              } else {
+                final String errMsg = (res is Map && res['message'] != null)
+                    ? res['message'].toString()
+                    : '刪除失敗，請確認權限或關聯狀態';
+                ScaffoldMessenger.of(context)
+                  ..clearSnackBars()
+                  ..showSnackBar(
+                    SnackBar(
+                      content: Text(errMsg),
+                      backgroundColor: Colors.redAccent,
+                    ),
+                  );
+              }
+            } catch (e) {
+              if (context.mounted) {
+                ScaffoldMessenger.of(context)
+                  ..clearSnackBars()
+                  ..showSnackBar(
+                    SnackBar(
+                      content: Text('刪除執行異常: $e'),
+                      backgroundColor: Colors.redAccent,
+                    ),
+                  );
+              }
+            } finally {
+              if (dialogContext.mounted) {
+                setDialogState(() => deletingUid = null);
+              }
+            }
+          }
+
+          final String keyword = searchController.text.trim().toLowerCase();
+
+          final List<_DiagDeviceMap> keywordMatched = userList.where(
+            (_DiagDeviceMap u) {
+              if (keyword.isEmpty) return true;
+              final String email =
+                  (u['email'] ?? '').toString().toLowerCase();
+              final String nickname =
+                  (u['nickname'] ?? '').toString().toLowerCase();
+              final String role = (u['role'] ?? '').toString().toLowerCase();
+              return email.contains(keyword) ||
+                  nickname.contains(keyword) ||
+                  role.contains(keyword);
+            },
+          ).toList();
+
+          bool isUserDeletable(_DiagDeviceMap u) {
+            final String uid = (u['id'] ?? '').toString();
+            final String email =
+                (u['email'] ?? '').toString().trim().toLowerCase();
+            final String role = (u['role'] ?? '').toString();
+            final int devCount =
+                int.tryParse((u['device_count'] ?? '0').toString()) ?? 0;
+            final bool isSelf =
+                uid == currentLoginUid ||
+                (email.isNotEmpty && email == currentLoginEmail);
+            return !isSelf && role != '系統管理員(root)' && devCount == 0;
+          }
+
+          final int totalCount = keywordMatched.length;
+          final int deletableCount =
+              keywordMatched.where(isUserDeletable).length;
+          final int hasDevicesCount = keywordMatched
+              .where(
+                (_DiagDeviceMap u) =>
+                    (int.tryParse((u['device_count'] ?? '0').toString()) ?? 0) >
+                    0,
+              )
+              .length;
+
+          final List<_DiagDeviceMap> filteredUsers = keywordMatched.where(
+            (_DiagDeviceMap u) {
+              if (statusFilter == 'deletable') return isUserDeletable(u);
+              if (statusFilter == 'has_devices') {
+                final int devCount =
+                    int.tryParse((u['device_count'] ?? '0').toString()) ?? 0;
+                return devCount > 0;
+              }
+              return true;
+            },
+          ).toList();
+
+          Widget buildFilterChip({
+            required String keyVal,
+            required String label,
+            required int count,
+            required Color activeColor,
+          }) {
+            final bool selected = statusFilter == keyVal;
+            return ChoiceChip(
+              visualDensity: VisualDensity.compact,
+              label: Text(
+                '$label ($count)',
+                style: TextStyle(
+                  color: selected ? Colors.white : Colors.white70,
+                  fontWeight: FontWeight.bold,
+                  fontSize: 12,
+                ),
+              ),
+              selected: selected,
+              // 強制使用深色基底與暗色調合，徹底消除 Web M3 預設淺色反白塊
+              color: WidgetStateProperty.resolveWith<Color>((states) {
+                if (states.contains(WidgetState.selected)) {
+                  return Color.alphaBlend(
+                    activeColor.withValues(alpha: 0.24),
+                    _kGlassSurfaceBg,
+                  );
+                }
+                return _kGlassSurfaceBg;
+              }),
+              surfaceTintColor: Colors.transparent,
+              showCheckmark: false,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(8),
+                side: BorderSide(
+                  color: selected
+                      ? activeColor.withValues(alpha: 0.75)
+                      : Colors.white.withValues(alpha: 0.12),
+                ),
+              ),
+              onSelected: (_) => setDialogState(() => statusFilter = keyVal),
+            );
+          }
+
+          return _buildFrostedDarkDialog(
+            maxWidth: 840,
+            maxHeight: 560,
+            padding: const EdgeInsets.fromLTRB(22, 16, 22, 18),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                // 1. 簡潔標題列（與管理員權限、全域公告完全一致）
+                Row(
+                  children: [
+                    const Icon(
+                      Icons.person_remove_rounded,
+                      color: accentRed,
+                      size: 22,
+                    ),
+                    const SizedBox(width: 8),
+                    const Text(
+                      '帳號刪除管理',
+                      style: TextStyle(
+                        fontWeight: FontWeight.bold,
+                        fontSize: 17,
+                        color: Colors.white,
+                      ),
+                    ),
+                    const Spacer(),
+                    ElevatedButton.icon(
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: Colors.red.shade700,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 9,
+                        ),
+                        minimumSize: Size.zero,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        elevation: 0,
+                      ),
+                      onPressed: (isLoading || deletingUid != null)
+                          ? null
+                          : () => loadUsers(),
+                      icon: isLoading
+                          ? const SizedBox(
+                              width: 13,
+                              height: 13,
+                              child: CircularProgressIndicator(
+                                color: Colors.white,
+                                strokeWidth: 2,
+                              ),
+                            )
+                          : const Icon(
+                              Icons.refresh_rounded,
+                              size: 15,
+                              color: Colors.white,
+                            ),
+                      label: const Text(
+                        '刷新',
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontSize: 12,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    IconButton(
+                      tooltip: '關閉',
+                      visualDensity: VisualDensity.compact,
+                      onPressed: deletingUid != null
+                          ? null
+                          : () => Navigator.pop(dialogContext),
+                      icon: const Icon(
+                        Icons.close_rounded,
+                        color: Colors.white54,
+                        size: 20,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+
+                // 2. 篩選晶片與搜尋框
+                Row(
+                  children: [
+                    Wrap(
+                      spacing: 6,
+                      children: [
+                        buildFilterChip(
+                          keyVal: 'all',
+                          label: '全部',
+                          count: totalCount,
+                          activeColor: accentRed,
+                        ),
+                        buildFilterChip(
+                          keyVal: 'deletable',
+                          label: '可刪除',
+                          count: deletableCount,
+                          activeColor: accentTeal,
+                        ),
+                        buildFilterChip(
+                          keyVal: 'has_devices',
+                          label: '有設備',
+                          count: hasDevicesCount,
+                          activeColor: accentAmber,
+                        ),
+                      ],
+                    ),
+                    const Spacer(),
+                    SizedBox(
+                      width: 250,
+                      child: TextField(
+                        controller: searchController,
+                        onChanged: (_) => setDialogState(() {}),
+                        style: const TextStyle(
+                          fontSize: 12.5,
+                          color: Colors.white,
+                        ),
+                        cursorColor: accentRed,
+                        decoration: _frostedInputDecoration(
+                          hintText: '搜尋帳號信箱或暱稱...',
+                          accentColor: accentRed,
+                          contentPadding: const EdgeInsets.symmetric(
+                            vertical: 9,
+                            horizontal: 10,
+                          ),
+                          prefixIcon: const Icon(
+                            Icons.search_rounded,
+                            color: accentRed,
+                            size: 18,
+                          ),
+                          suffixIcon: searchController.text.isNotEmpty
+                              ? IconButton(
+                                  icon: const Icon(
+                                    Icons.clear_rounded,
+                                    size: 15,
+                                    color: Colors.white54,
+                                  ),
+                                  onPressed: () {
+                                    searchController.clear();
+                                    setDialogState(() {});
+                                  },
+                                )
+                              : null,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+
+                // 3. 乾淨低噪訊資料表
+                Expanded(
+                  child: isLoading
+                      ? const Center(
+                          child: CircularProgressIndicator(color: accentRed),
+                        )
+                      : filteredUsers.isEmpty
+                          ? const Center(
+                              child: Text(
+                                '查無符合條件的使用者帳號',
+                                style: TextStyle(
+                                  color: Colors.white38,
+                                  fontSize: 13.5,
+                                ),
+                              ),
+                            )
+                          : Container(
+                              decoration: BoxDecoration(
+                                border: Border.all(
+                                  color: Colors.white.withValues(alpha: 0.10),
+                                ),
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              child: ClipRRect(
+                                borderRadius: BorderRadius.circular(10),
+                                child: Column(
+                                  children: [
+                                    Container(
+                                      color: _kGlassTableHeaderBg,
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 14,
+                                        vertical: 10,
+                                      ),
+                                      child: const Row(
+                                        children: [
+                                          SizedBox(
+                                            width: 132,
+                                            child: Text(
+                                              '權限角色',
+                                              maxLines: 1,
+                                              style: TextStyle(
+                                                fontWeight: FontWeight.bold,
+                                                fontSize: 12,
+                                                color: _kGlassMutedText,
+                                              ),
+                                            ),
+                                          ),
+                                          Expanded(
+                                            child: Text(
+                                              '帳號信箱 / 暱稱',
+                                              maxLines: 1,
+                                              style: TextStyle(
+                                                fontWeight: FontWeight.bold,
+                                                fontSize: 12,
+                                                color: _kGlassMutedText,
+                                              ),
+                                            ),
+                                          ),
+                                          SizedBox(
+                                            width: 84,
+                                            child: Text(
+                                              '綁定設備',
+                                              maxLines: 1,
+                                              textAlign: TextAlign.center,
+                                              style: TextStyle(
+                                                fontWeight: FontWeight.bold,
+                                                fontSize: 12,
+                                                color: _kGlassMutedText,
+                                              ),
+                                            ),
+                                          ),
+                                          SizedBox(
+                                            width: 106,
+                                            child: Text(
+                                              '註冊日期',
+                                              maxLines: 1,
+                                              textAlign: TextAlign.center,
+                                              style: TextStyle(
+                                                fontWeight: FontWeight.bold,
+                                                fontSize: 12,
+                                                color: _kGlassMutedText,
+                                              ),
+                                            ),
+                                          ),
+                                          SizedBox(
+                                            width: 96,
+                                            child: Text(
+                                              '操作',
+                                              maxLines: 1,
+                                              textAlign: TextAlign.right,
+                                              style: TextStyle(
+                                                fontWeight: FontWeight.bold,
+                                                fontSize: 12,
+                                                color: _kGlassMutedText,
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                    Divider(
+                                      height: 1,
+                                      color:
+                                          Colors.white.withValues(alpha: 0.08),
+                                    ),
+                                    Expanded(
+                                      child: ListView.separated(
+                                        itemCount: filteredUsers.length,
+                                        separatorBuilder: (_, _) => Divider(
+                                          height: 1,
+                                          color: Colors.white
+                                              .withValues(alpha: 0.06),
+                                        ),
+                                        itemBuilder: (
+                                          BuildContext context,
+                                          int index,
+                                        ) {
+                                          final _DiagDeviceMap u =
+                                              filteredUsers[index];
+                                          final String uid =
+                                              (u['id'] ?? '').toString();
+                                          final String email =
+                                              (u['email'] ?? '').toString();
+                                          final String nickname =
+                                              (u['nickname'] ?? '')
+                                                  .toString()
+                                                  .trim();
+                                          final String role =
+                                              (u['role'] ?? '一般使用者')
+                                                  .toString();
+                                          final int devCount = int.tryParse(
+                                                (u['device_count'] ?? '0')
+                                                    .toString(),
+                                              ) ??
+                                              0;
+
+                                          String createdStr = '--';
+                                          final String rawCreated =
+                                              (u['created_at'] ?? '')
+                                                  .toString();
+                                          if (rawCreated.isNotEmpty) {
+                                            try {
+                                              final DateTime dt =
+                                                  DateTime.parse(rawCreated)
+                                                      .toLocal();
+                                              createdStr =
+                                                  '${dt.year}/${dt.month.toString().padLeft(2, '0')}/${dt.day.toString().padLeft(2, '0')}';
+                                            } catch (_) {}
+                                          }
+
+                                          final bool isSelf =
+                                              uid == currentLoginUid ||
+                                              (email.isNotEmpty &&
+                                                  email.toLowerCase() ==
+                                                      currentLoginEmail);
+                                          final bool isTargetRoot =
+                                              role == '系統管理員(root)';
+                                          final bool isTargetAdmin =
+                                              isTargetRoot ||
+                                              role.contains('系統管理員') ||
+                                              role == 'admin';
+
+                                          // 與「管理員權限」完全統一的角色色票
+                                          final Color roleColor = isTargetRoot
+                                              ? accentRed
+                                              : (isTargetAdmin
+                                                  ? accentTeal
+                                                  : const Color(0xFF94A3B8));
+
+                                          final bool canDeleteThis =
+                                              !isSelf &&
+                                              !isTargetRoot &&
+                                              devCount == 0;
+                                          final bool isDeletingThis =
+                                              deletingUid == uid;
+
+                                          String blockHint = '--';
+                                          if (isSelf) {
+                                            blockHint = '--';
+                                          } else if (isTargetRoot) {
+                                            blockHint = 'root 保護';
+                                          } else if (devCount > 0) {
+                                            blockHint = '需先移轉';
+                                          }
+
+                                          return Container(
+                                            color: index.isEven
+                                                ? _kGlassRowEvenBg
+                                                : _kGlassRowOddBg,
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 14,
+                                              vertical: 10,
+                                            ),
+                                            child: Row(
+                                              children: [
+                                                SizedBox(
+                                                  width: 132,
+                                                  child: Align(
+                                                    alignment:
+                                                        Alignment.centerLeft,
+                                                    child: Container(
+                                                      padding: const EdgeInsets
+                                                          .symmetric(
+                                                        horizontal: 8,
+                                                        vertical: 3.5,
+                                                      ),
+                                                      decoration: BoxDecoration(
+                                                        color: roleColor
+                                                            .withValues(
+                                                              alpha: 0.14,
+                                                            ),
+                                                        borderRadius:
+                                                            BorderRadius
+                                                                .circular(6),
+                                                        border: Border.all(
+                                                          color: roleColor
+                                                              .withValues(
+                                                                alpha: 0.40,
+                                                              ),
+                                                        ),
+                                                      ),
+                                                      child: Text(
+                                                        role,
+                                                        maxLines: 1,
+                                                        overflow: TextOverflow
+                                                            .ellipsis,
+                                                        style: TextStyle(
+                                                          fontSize: 11.5,
+                                                          fontWeight:
+                                                              FontWeight.bold,
+                                                          color: roleColor,
+                                                        ),
+                                                      ),
+                                                    ),
+                                                  ),
+                                                ),
+                                                Expanded(
+                                                  child: Padding(
+                                                    padding:
+                                                        const EdgeInsets.only(
+                                                      right: 10,
+                                                    ),
+                                                    child: Column(
+                                                      crossAxisAlignment:
+                                                          CrossAxisAlignment
+                                                              .start,
+                                                      children: [
+                                                        Row(
+                                                          children: [
+                                                            Flexible(
+                                                              child:
+                                                                  SelectableText(
+                                                                email,
+                                                                maxLines: 1,
+                                                                style:
+                                                                    const TextStyle(
+                                                                  fontWeight:
+                                                                      FontWeight
+                                                                          .bold,
+                                                                  fontSize: 13,
+                                                                  color: Colors
+                                                                      .white,
+                                                                ),
+                                                              ),
+                                                            ),
+                                                            if (isSelf) ...[
+                                                              const SizedBox(
+                                                                width: 6,
+                                                              ),
+                                                              const Text(
+                                                                '(本人)',
+                                                                style:
+                                                                    TextStyle(
+                                                                  fontSize:
+                                                                      11.5,
+                                                                  color: Colors
+                                                                      .white54,
+                                                                  fontWeight:
+                                                                      FontWeight
+                                                                          .w600,
+                                                                ),
+                                                              ),
+                                                            ],
+                                                          ],
+                                                        ),
+                                                        if (nickname
+                                                            .isNotEmpty) ...[
+                                                          const SizedBox(
+                                                            height: 2,
+                                                          ),
+                                                          Text(
+                                                            nickname,
+                                                            maxLines: 1,
+                                                            overflow:
+                                                                TextOverflow
+                                                                    .ellipsis,
+                                                            style:
+                                                                const TextStyle(
+                                                              fontSize: 11.5,
+                                                              color:
+                                                                  _kGlassMutedText,
+                                                            ),
+                                                          ),
+                                                        ],
+                                                      ],
+                                                    ),
+                                                  ),
+                                                ),
+                                                SizedBox(
+                                                  width: 84,
+                                                  child: Text(
+                                                    '$devCount 台',
+                                                    textAlign: TextAlign.center,
+                                                    style: TextStyle(
+                                                      fontSize: 12,
+                                                      fontWeight: devCount > 0
+                                                          ? FontWeight.bold
+                                                          : FontWeight.w500,
+                                                      color: devCount > 0
+                                                          ? accentAmber
+                                                          : _kGlassMutedText,
+                                                    ),
+                                                  ),
+                                                ),
+                                                SizedBox(
+                                                  width: 106,
+                                                  child: Text(
+                                                    createdStr,
+                                                    textAlign: TextAlign.center,
+                                                    style: const TextStyle(
+                                                      fontFamily: 'Courier',
+                                                      fontSize: 12,
+                                                      color: _kGlassMutedText,
+                                                    ),
+                                                  ),
+                                                ),
+                                                SizedBox(
+                                                  width: 96,
+                                                  child: Align(
+                                                    alignment:
+                                                        Alignment.centerRight,
+                                                    child: canDeleteThis
+                                                        ? OutlinedButton(
+                                                            style:
+                                                                OutlinedButton
+                                                                    .styleFrom(
+                                                              foregroundColor:
+                                                                  accentRed,
+                                                              side: BorderSide(
+                                                                color: accentRed
+                                                                    .withValues(
+                                                                  alpha: 0.45,
+                                                                ),
+                                                              ),
+                                                              backgroundColor:
+                                                                  accentRed
+                                                                      .withValues(
+                                                                alpha: 0.08,
+                                                              ),
+                                                              padding:
+                                                                  const EdgeInsets
+                                                                      .symmetric(
+                                                                horizontal: 10,
+                                                                vertical: 5,
+                                                              ),
+                                                              minimumSize:
+                                                                  Size.zero,
+                                                              tapTargetSize:
+                                                                  MaterialTapTargetSize
+                                                                      .shrinkWrap,
+                                                              shape:
+                                                                  RoundedRectangleBorder(
+                                                                borderRadius:
+                                                                    BorderRadius
+                                                                        .circular(
+                                                                  6,
+                                                                ),
+                                                              ),
+                                                            ),
+                                                            onPressed:
+                                                                (deletingUid !=
+                                                                        null)
+                                                                    ? null
+                                                                    : () =>
+                                                                        executeDeleteUser(
+                                                                          u,
+                                                                        ),
+                                                            child:
+                                                                isDeletingThis
+                                                                    ? const SizedBox(
+                                                                        width:
+                                                                            12,
+                                                                        height:
+                                                                            12,
+                                                                        child:
+                                                                            CircularProgressIndicator(
+                                                                          strokeWidth:
+                                                                              2,
+                                                                          color:
+                                                                              accentRed,
+                                                                        ),
+                                                                      )
+                                                                    : const Text(
+                                                                        '刪除',
+                                                                        style:
+                                                                            TextStyle(
+                                                                          fontSize:
+                                                                              11.5,
+                                                                          fontWeight:
+                                                                              FontWeight.bold,
+                                                                        ),
+                                                                      ),
+                                                          )
+                                                        : Padding(
+                                                            padding:
+                                                                const EdgeInsets
+                                                                    .only(
+                                                              right: 4,
+                                                            ),
+                                                            child: Text(
+                                                              blockHint,
+                                                              style:
+                                                                  const TextStyle(
+                                                                fontSize: 11.5,
+                                                                color: Colors
+                                                                    .white30,
+                                                                fontWeight:
+                                                                    FontWeight
+                                                                        .w600,
+                                                              ),
+                                                            ),
+                                                          ),
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                          );
+                                        },
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                ),
+              ],
+            ),
+          );
+        },
+      ),
     );
   }
 }

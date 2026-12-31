@@ -733,7 +733,7 @@ class _AnalysisScreenState extends State<AnalysisScreen> with SingleTickerProvid
                       labelStyle: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold),
                       tabs: const [
                         Tab(text: '總覽'),
-                        Tab(text: '住宅'),
+                        Tab(text: '負載'),
                         Tab(text: '太陽能'),
                         Tab(text: '電池'),
                         Tab(text: '電網'),

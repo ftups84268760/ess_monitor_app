@@ -28,7 +28,8 @@ class _SubNavObserver extends NavigatorObserver {
 
   void _notify() {
     final bool isSubPage = _routes.length > 1;
-    final bool isSettingsActive = _routes.any((r) => r.settings.name == 'device_settings');
+    final bool isSettingsActive =
+        _routes.any((r) => r.settings.name == 'device_settings');
     WidgetsBinding.instance.addPostFrameCallback((_) {
       onStateChanged(isSubPage, isSettingsActive);
     });
@@ -68,14 +69,15 @@ class _SubNavObserver extends NavigatorObserver {
 }
 
 class MainNavigationScreen extends StatefulWidget {
-  final Future<void> Function() onLogout;
+  final Future<void> Function({String? forceNotice}) onLogout;
   const MainNavigationScreen({super.key, required this.onLogout});
 
   @override
   State<MainNavigationScreen> createState() => _MainNavigationScreenState();
 }
 
-class _MainNavigationScreenState extends State<MainNavigationScreen> with WidgetsBindingObserver {
+class _MainNavigationScreenState extends State<MainNavigationScreen>
+    with WidgetsBindingObserver {
   static const double _sidebarWidth = 240.0;
 
   int _currentIndex = 0;
@@ -92,11 +94,15 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> with Widget
   late final _SubNavObserver _monitorNavObserver;
   late final _SubNavObserver _profileNavObserver;
 
-  final GlobalKey<NavigatorState> _monitorNavigatorKey = GlobalKey<NavigatorState>();
-  final GlobalKey<NavigatorState> _profileNavigatorKey = GlobalKey<NavigatorState>();
+  final GlobalKey<NavigatorState> _monitorNavigatorKey =
+      GlobalKey<NavigatorState>();
+  final GlobalKey<NavigatorState> _profileNavigatorKey =
+      GlobalKey<NavigatorState>();
 
   int _currentHour = DateTime.now().hour;
   Timer? _sidebarTimeTimer;
+  RealtimeChannel? _profileChannel;
+  bool _isForceTerminating = false;
 
   SupabaseClient get _supabase => Supabase.instance.client;
 
@@ -108,7 +114,9 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> with Widget
 
     _monitorNavObserver = _SubNavObserver(
       onStateChanged: (inSubPage, inSettings) {
-        if (mounted && (_isInMonitorSubPage != inSubPage || _isInDeviceSettings != inSettings)) {
+        if (mounted &&
+            (_isInMonitorSubPage != inSubPage ||
+                _isInDeviceSettings != inSettings)) {
           setState(() {
             _isInMonitorSubPage = inSubPage;
             _isInDeviceSettings = inSettings;
@@ -128,6 +136,7 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> with Widget
       },
     );
 
+    _setupProfileSubscription();
     _syncUserProfileFromServer();
   }
 
@@ -152,8 +161,11 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> with Widget
           setState(() => _currentHour = nowHour);
         }
         _startHourCheckTimer();
+        // 🎯 手機從背景喚醒回前景時，立即複查一次個人檔案與帳號存活狀態
+        _syncUserProfileFromServer();
       }
-    } else if (state == AppLifecycleState.paused || state == AppLifecycleState.inactive) {
+    } else if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive) {
       _sidebarTimeTimer?.cancel();
     }
   }
@@ -162,6 +174,7 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> with Widget
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _sidebarTimeTimer?.cancel();
+    _profileChannel?.unsubscribe();
     super.dispose();
   }
 
@@ -169,7 +182,8 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> with Widget
   // 1. 在「設備列表」或「我的」等曜石黑頁籤時，採用純粹黑曜石深藍灰底色，與右側無縫銜接；
   // 2. 進入「逆變器總覽」時，隨白天藍天、黃昏、夜晚與陰雨天氣動態過渡！
   List<Color> _getSidebarGradientColors(WeatherCondition? activeCondition) {
-    final bool isViewingInverterDashboard = _currentIndex == 0 && _isInMonitorSubPage;
+    final bool isViewingInverterDashboard =
+        _currentIndex == 0 && _isInMonitorSubPage;
 
     if (!isViewingInverterDashboard) {
       return [
@@ -255,7 +269,82 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> with Widget
     }
   }
 
-  Future<void> _syncUserProfileFromServer({bool forceBustAvatar = false}) async {
+  Future<void> _handleForceTerminated() async {
+    if (_isForceTerminating || !mounted) return;
+    _isForceTerminating = true;
+
+    await _profileChannel?.unsubscribe();
+    _profileChannel = null;
+
+    await widget.onLogout(
+      forceNotice: '此帳號已被系統移除或不存在，系統已自動登出。',
+    );
+  }
+
+  void _setupProfileSubscription() {
+    final User? user = _supabase.auth.currentUser;
+    if (user == null) return;
+
+    _profileChannel = _supabase
+        .channel('mobile:public:profiles:id=eq.${user.id}')
+        .onPostgresChanges(
+          event: PostgresChangeEvent.update,
+          schema: 'public',
+          table: 'profiles',
+          filter: PostgresChangeFilter(
+            type: PostgresChangeFilterType.eq,
+            column: 'id',
+            value: user.id,
+          ),
+          callback: (PostgresChangePayload payload) {
+            if (!mounted || _isForceTerminating) return;
+            final Map<String, dynamic> rec = payload.newRecord;
+            setState(() {
+              _globalNickname = (rec['nickname'] ?? '未命名用戶').toString();
+              _globalRole = (rec['role'] ?? '一般使用者').toString();
+
+              if (rec['push_notifications_enabled'] != null) {
+                GlobalState.isPushNotificationEnabled =
+                    rec['push_notifications_enabled'] as bool;
+              }
+              if (rec['backup_protection_enabled'] != null) {
+                GlobalState.isBackupProtectionEnabled =
+                    rec['backup_protection_enabled'] as bool;
+              }
+
+              final String? incomingUrl = rec['avatar_url']?.toString();
+              if (incomingUrl == null || incomingUrl.isEmpty) {
+                _rawAvatarUrl = null;
+                _globalAvatarUrl = null;
+              } else if (incomingUrl != _rawAvatarUrl) {
+                _rawAvatarUrl = incomingUrl;
+                _globalAvatarUrl =
+                    '$incomingUrl?cache=${DateTime.now().millisecondsSinceEpoch}';
+              }
+            });
+          },
+        )
+        .onPostgresChanges(
+          event: PostgresChangeEvent.delete,
+          schema: 'public',
+          table: 'profiles',
+          filter: PostgresChangeFilter(
+            type: PostgresChangeFilterType.eq,
+            column: 'id',
+            value: user.id,
+          ),
+          callback: (PostgresChangePayload payload) {
+            // 🎯 當 root 從後台刪除此帳號時，手機端立即收到 DELETE 並退回登入頁
+            _handleForceTerminated();
+          },
+        )
+        .subscribe();
+  }
+
+  Future<void> _syncUserProfileFromServer({
+    bool forceBustAvatar = false,
+  }) async {
+    if (_isForceTerminating) return;
     try {
       final user = _supabase.auth.currentUser;
       if (user == null) {
@@ -269,30 +358,49 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> with Widget
           .eq('id', user.id)
           .maybeSingle();
 
+      // 🎯 若已登入但資料庫查無該帳號的 profile（代表已遭 root 刪除），立即強制登出
+      if (data == null) {
+        await _handleForceTerminated();
+        return;
+      }
+
       if (mounted) {
         setState(() {
-          if (data != null) {
-            _globalNickname = (data['nickname'] ?? '未命名用戶').toString();
-            _globalRole = (data['role'] ?? '一般使用者').toString();
-            _globalEmail = user.email ?? '';
+          _globalNickname = (data['nickname'] ?? '未命名用戶').toString();
+          _globalRole = (data['role'] ?? '一般使用者').toString();
+          _globalEmail = user.email ?? '';
 
-            if (data['push_notifications_enabled'] != null) {
-              GlobalState.isPushNotificationEnabled = data['push_notifications_enabled'] as bool;
-            }
-            if (data['backup_protection_enabled'] != null) {
-              GlobalState.isBackupProtectionEnabled = data['backup_protection_enabled'] as bool;
-            }
+          if (data['push_notifications_enabled'] != null) {
+            GlobalState.isPushNotificationEnabled =
+                data['push_notifications_enabled'] as bool;
+          }
+          if (data['backup_protection_enabled'] != null) {
+            GlobalState.isBackupProtectionEnabled =
+                data['backup_protection_enabled'] as bool;
+          }
 
-            final String? incomingUrl = data['avatar_url']?.toString();
-            if (incomingUrl == null || incomingUrl.isEmpty) {
-              _rawAvatarUrl = null;
-              _globalAvatarUrl = null;
-            } else if (forceBustAvatar || incomingUrl != _rawAvatarUrl) {
-              _rawAvatarUrl = incomingUrl;
-              _globalAvatarUrl = '$incomingUrl?cache=${DateTime.now().millisecondsSinceEpoch}';
-            }
+          final String? incomingUrl = data['avatar_url']?.toString();
+          if (incomingUrl == null || incomingUrl.isEmpty) {
+            _rawAvatarUrl = null;
+            _globalAvatarUrl = null;
+          } else if (forceBustAvatar || incomingUrl != _rawAvatarUrl) {
+            _rawAvatarUrl = incomingUrl;
+            _globalAvatarUrl =
+                '$incomingUrl?cache=${DateTime.now().millisecondsSinceEpoch}';
           }
           _isGlobalProfileLoading = false;
+        });
+      }
+    } on PostgrestException catch (pgErr) {
+      debugPrint('同步個人檔案權限異常: $pgErr');
+      if (pgErr.code == '42501') {
+        await _handleForceTerminated();
+        return;
+      }
+      if (mounted) {
+        setState(() {
+          _isGlobalProfileLoading = false;
+          if (_globalNickname == '載入中...') _globalNickname = '儲能工程師';
         });
       }
     } catch (e) {
@@ -365,7 +473,10 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> with Widget
                 colors: _getSidebarGradientColors(activeCondition),
               ),
               border: Border(
-                right: BorderSide(color: Colors.white.withValues(alpha: 0.10), width: 1.0),
+                right: BorderSide(
+                  color: Colors.white.withValues(alpha: 0.10),
+                  width: 1.0,
+                ),
               ),
             ),
             child: SafeArea(
@@ -375,7 +486,6 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> with Widget
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   const SizedBox(height: 28),
-                  // ✅ 修改後（僅保留純文字標題並水平置中）：
                   const Center(
                     child: Text(
                       'FTESS Home',
@@ -388,7 +498,6 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> with Widget
                     ),
                   ),
                   const SizedBox(height: 34),
-
                   _buildSidebarItem(
                     icon: Icons.grid_view_rounded,
                     label: '設備列表',
@@ -396,13 +505,14 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> with Widget
                     onTap: () {
                       if (_currentIndex != 0) {
                         setState(() => _currentIndex = 0);
+                        _syncUserProfileFromServer();
                       } else {
-                        _monitorNavigatorKey.currentState?.popUntil((route) => route.isFirst);
+                        _monitorNavigatorKey.currentState
+                            ?.popUntil((route) => route.isFirst);
                         GlobalDeviceState.clear();
                       }
                     },
                   ),
-
                   AnimatedSize(
                     duration: const Duration(milliseconds: 220),
                     curve: Curves.easeInOut,
@@ -413,46 +523,57 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> with Widget
                             child: _buildSidebarSubItem(
                               icon: Icons.settings_suggest_rounded,
                               label: '設定',
-                              isSelected: _currentIndex == 0 && _isInDeviceSettings,
+                              isSelected:
+                                  _currentIndex == 0 && _isInDeviceSettings,
                               onTap: _onTapSidebarDeviceSettings,
                             ),
                           )
                         : const SizedBox.shrink(),
                   ),
-
                   const SizedBox(height: 8),
-
                   _buildSidebarItem(
                     icon: Icons.person_pin_rounded,
                     label: '我的',
                     isSelected: _currentIndex == 1,
                     onTap: _switchToProfileTab,
                   ),
-
                   const Spacer(),
-
-                  Divider(color: Colors.white.withValues(alpha: 0.10), height: 1),
+                  Divider(
+                    color: Colors.white.withValues(alpha: 0.10),
+                    height: 1,
+                  ),
                   Material(
                     color: Colors.transparent,
                     child: InkWell(
                       onTap: _switchToProfileTab,
                       child: Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 16,
+                          vertical: 16,
+                        ),
                         child: Row(
                           children: [
                             Container(
                               padding: const EdgeInsets.all(1.5),
                               decoration: BoxDecoration(
                                 shape: BoxShape.circle,
-                                border: Border.all(color: _kAccentTeal.withValues(alpha: 0.45), width: 1.2),
+                                border: Border.all(
+                                  color: _kAccentTeal.withValues(alpha: 0.45),
+                                  width: 1.2,
+                                ),
                               ),
                               child: CircleAvatar(
                                 radius: 19,
                                 backgroundColor: _kDarkCardBg,
-                                backgroundImage:
-                                    _globalAvatarUrl != null ? NetworkImage(_globalAvatarUrl!) : null,
+                                backgroundImage: _globalAvatarUrl != null
+                                    ? NetworkImage(_globalAvatarUrl!)
+                                    : null,
                                 child: _globalAvatarUrl == null
-                                    ? const Icon(Icons.person_rounded, color: _kAccentTeal, size: 20)
+                                    ? const Icon(
+                                        Icons.person_rounded,
+                                        color: _kAccentTeal,
+                                        size: 20,
+                                      )
                                     : null,
                               ),
                             ),
@@ -463,7 +584,9 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> with Widget
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
                                   Text(
-                                    _globalEmail.isNotEmpty ? _globalEmail : _globalNickname,
+                                    _globalEmail.isNotEmpty
+                                        ? _globalEmail
+                                        : _globalNickname,
                                     style: const TextStyle(
                                       color: Colors.white,
                                       fontSize: 12,
@@ -507,11 +630,16 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> with Widget
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 12),
       child: Material(
-        color: isSelected ? _kAccentTeal.withValues(alpha: 0.15) : Colors.transparent,
+        color: isSelected
+            ? _kAccentTeal.withValues(alpha: 0.15)
+            : Colors.transparent,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(12),
           side: isSelected
-              ? BorderSide(color: _kAccentTeal.withValues(alpha: 0.45), width: 1.0)
+              ? BorderSide(
+                  color: _kAccentTeal.withValues(alpha: 0.45),
+                  width: 1.0,
+                )
               : BorderSide.none,
         ),
         child: InkWell(
@@ -533,7 +661,8 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> with Widget
                     style: TextStyle(
                       color: isSelected ? Colors.white : Colors.white70,
                       fontSize: 15,
-                      fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
+                      fontWeight:
+                          isSelected ? FontWeight.bold : FontWeight.w500,
                     ),
                   ),
                 ),
@@ -554,11 +683,16 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> with Widget
     return Padding(
       padding: const EdgeInsets.only(left: 28, right: 12),
       child: Material(
-        color: isSelected ? _kAccentTeal.withValues(alpha: 0.14) : Colors.transparent,
+        color: isSelected
+            ? _kAccentTeal.withValues(alpha: 0.14)
+            : Colors.transparent,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(10),
           side: isSelected
-              ? BorderSide(color: _kAccentTeal.withValues(alpha: 0.40), width: 1.0)
+              ? BorderSide(
+                  color: _kAccentTeal.withValues(alpha: 0.40),
+                  width: 1.0,
+                )
               : BorderSide.none,
         ),
         child: InkWell(
@@ -580,7 +714,8 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> with Widget
                     style: TextStyle(
                       color: isSelected ? Colors.white : Colors.white70,
                       fontSize: 13.5,
-                      fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
+                      fontWeight:
+                          isSelected ? FontWeight.bold : FontWeight.w500,
                     ),
                   ),
                 ),
@@ -604,7 +739,8 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> with Widget
             onGenerateRoute: (_) {
               return MaterialPageRoute(
                 builder: (_) => DeviceListScreen(
-                  onSelectedInverterChanged: (deviceDbId, isOnline, customName, sn) {
+                  onSelectedInverterChanged:
+                      (deviceDbId, isOnline, customName, sn) {
                     if (mounted) setState(() {});
                   },
                   accountType: _globalRole,
@@ -625,8 +761,9 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> with Widget
                   accountType: _globalRole,
                   userEmail: _globalEmail,
                   avatarUrl: _globalAvatarUrl,
-                  onLogout: widget.onLogout,
-                  onProfileDataChanged: () => _syncUserProfileFromServer(forceBustAvatar: true),
+                  onLogout: () => widget.onLogout(),
+                  onProfileDataChanged: () =>
+                      _syncUserProfileFromServer(forceBustAvatar: true),
                 ),
               );
             },
@@ -662,9 +799,11 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> with Widget
         canPop: false,
         onPopInvokedWithResult: (didPop, result) {
           if (didPop) return;
-          if (_currentIndex == 0 && (_monitorNavigatorKey.currentState?.canPop() ?? false)) {
+          if (_currentIndex == 0 &&
+              (_monitorNavigatorKey.currentState?.canPop() ?? false)) {
             _monitorNavigatorKey.currentState?.pop();
-          } else if (_currentIndex == 1 && (_profileNavigatorKey.currentState?.canPop() ?? false)) {
+          } else if (_currentIndex == 1 &&
+              (_profileNavigatorKey.currentState?.canPop() ?? false)) {
             _profileNavigatorKey.currentState?.pop();
           } else if (_currentIndex != 0) {
             setState(() => _currentIndex = 0);
@@ -699,7 +838,8 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> with Widget
                             gradient: LinearGradient(
                               begin: Alignment.topCenter,
                               end: Alignment.bottomCenter,
-                              colors: _getSkyBackdropColors(effectiveBgCondition),
+                              colors:
+                                  _getSkyBackdropColors(effectiveBgCondition),
                             ),
                           ),
                         ),
@@ -728,13 +868,17 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> with Widget
               ? null
               : Builder(
                   builder: (context) {
-                    final double sysBottomInset = MediaQuery.viewPaddingOf(context).bottom;
+                    final double sysBottomInset =
+                        MediaQuery.viewPaddingOf(context).bottom;
                     return Container(
                       padding: EdgeInsets.only(bottom: sysBottomInset),
                       decoration: BoxDecoration(
                         color: _kNavBarDarkBg,
                         border: Border(
-                          top: BorderSide(color: Colors.white.withValues(alpha: 0.08), width: 0.8),
+                          top: BorderSide(
+                            color: Colors.white.withValues(alpha: 0.08),
+                            width: 0.8,
+                          ),
                         ),
                       ),
                       child: MediaQuery.removePadding(
@@ -748,15 +892,19 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> with Widget
                             elevation: 0,
                             selectedItemColor: _kAccentTeal,
                             unselectedItemColor: Colors.white54,
-                            selectedLabelStyle: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12),
-                            unselectedLabelStyle: const TextStyle(fontWeight: FontWeight.w500, fontSize: 12),
+                            selectedLabelStyle: const TextStyle(
+                              fontWeight: FontWeight.bold,
+                              fontSize: 12,
+                            ),
+                            unselectedLabelStyle: const TextStyle(
+                              fontWeight: FontWeight.w500,
+                              fontSize: 12,
+                            ),
                             iconSize: 21,
                             currentIndex: _currentIndex,
                             onTap: (index) {
                               setState(() => _currentIndex = index);
-                              if (index == 1) {
-                                _syncUserProfileFromServer();
-                              }
+                              _syncUserProfileFromServer();
                             },
                             items: const [
                               BottomNavigationBarItem(
